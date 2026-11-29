@@ -1,11 +1,18 @@
 package com.example.poultrysense.ui.monitor
 
 import android.animation.ObjectAnimator
+import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.SystemClock
+import android.provider.MediaStore
+import java.text.SimpleDateFormat
+import java.util.Date
 import android.view.HapticFeedbackConstants
 import android.view.LayoutInflater
 import android.view.View
@@ -341,9 +348,34 @@ class MonitorFragment : Fragment() {
 
     private fun setupSnapshotButton() {
         binding.btnCaptureSnapshot.setOnClickListener { v ->
-            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            val ctx = context ?: return@setOnClickListener
 
-            // Realistic Shutter Flash effect
+            // 1. Verify monitoring is active
+            val isMonitoring = CheckupSessionManager.isSessionActive(ctx)
+            if (!isMonitoring) {
+                v.performHapticFeedback(HapticFeedbackConstants.REJECT)
+                Toast.makeText(ctx, "No object to take a snapshot. Monitoring is not active.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+
+            // 2. Verify camera stream is live
+            if (!isStreamReceivingFrames || binding.ivMonitorStream.drawable == null) {
+                v.performHapticFeedback(HapticFeedbackConstants.REJECT)
+                Toast.makeText(ctx, "No object to take a snapshot. Camera stream offline.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+
+            // 3. Verify there is a detected / monitored chicken in view
+            val detectedCount = latestAiStatus?.flockCount ?: (latestAiStatus?.detections?.size ?: 0)
+            val hasTracks = binding.ivDetectionOverlay.hasActiveTracks()
+            if (detectedCount <= 0 && !hasTracks) {
+                v.performHapticFeedback(HapticFeedbackConstants.REJECT)
+                Toast.makeText(ctx, "No object to take a snapshot. Waiting for chicken detection.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+
+            // 4. Shutter flash effect & tap haptic
+            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             binding.viewShutterFlash.alpha = 0.85f
             binding.viewShutterFlash.animate()
                 .alpha(0f)
@@ -351,7 +383,67 @@ class MonitorFragment : Fragment() {
                 .setInterpolator(AccelerateDecelerateInterpolator())
                 .start()
 
-            Toast.makeText(context, "Snapshot saved to gallery", Toast.LENGTH_SHORT).show()
+            // 5. Capture camera viewport with detection overlay boxes of the monitored chicken
+            val width = binding.ivMonitorStream.width
+            val height = binding.ivMonitorStream.height
+            if (width <= 0 || height <= 0) {
+                Toast.makeText(ctx, "Camera viewport not ready", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+
+            val snapshotBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(snapshotBitmap)
+            canvas.drawColor(Color.parseColor("#0F172A"))
+            binding.ivMonitorStream.draw(canvas)
+            if (binding.ivDetectionOverlay.visibility == View.VISIBLE) {
+                binding.ivDetectionOverlay.draw(canvas)
+            }
+
+            // 6. Save snapshot to device gallery
+            viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
+                val success = saveSnapshotToGallery(ctx, snapshotBitmap)
+                withContext(Dispatchers.Main) {
+                    if (success) {
+                        Toast.makeText(ctx, "📸 Chicken snapshot saved to Gallery", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(ctx, "Failed to save snapshot to storage", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun saveSnapshotToGallery(context: Context, bitmap: Bitmap): Boolean {
+        return try {
+            val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
+            val filename = "PoultrySense_Chicken_$timestamp.jpg"
+
+            val resolver = context.contentResolver
+            val contentValues = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
+                put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/PoultrySense")
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+            }
+
+            val imageUri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
+                ?: return false
+
+            resolver.openOutputStream(imageUri)?.use { stream ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 95, stream)
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                contentValues.clear()
+                contentValues.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                resolver.update(imageUri, contentValues, null, null)
+            }
+            true
+        } catch (e: Exception) {
+            e.printStackTrace()
+            false
         }
     }
 

@@ -107,6 +107,12 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             profileRepository.syncPendingProfile()
             profileRepository.refreshProfile(currentUser)
+            try {
+                FarmZoneManager.fetchZonesFromCloud(this@MainActivity)
+            } catch (_: Exception) {}
+            try {
+                CheckupSessionManager.refreshFromCloud(this@MainActivity)
+            } catch (_: Exception) {}
         }
     }
 

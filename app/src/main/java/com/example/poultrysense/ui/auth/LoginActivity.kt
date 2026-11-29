@@ -13,6 +13,9 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.widget.doOnTextChanged
 import androidx.lifecycle.lifecycleScope
 import com.example.poultrysense.R
+import com.example.poultrysense.data.CheckupSessionManager
+import com.example.poultrysense.data.FarmZoneManager
+import com.example.poultrysense.data.UserPreferences
 import com.example.poultrysense.data.repository.AuthRepository
 import com.example.poultrysense.databinding.ActivityLoginBinding
 import com.example.poultrysense.ui.MainActivity
@@ -186,11 +189,25 @@ class LoginActivity : AppCompatActivity() {
             setLoading(false)
 
             result.onSuccess { user ->
+                // If a different account was previously stored locally, purge old remnants
+                val previousCachedUid = UserPreferences.getCachedUser(this@LoginActivity)?.uid
+                if (previousCachedUid != null && previousCachedUid != user.uid) {
+                    UserPreferences.clearAllUserData(this@LoginActivity)
+                }
+
                 // Restore the profile from Firebase Realtime Database. The repository
                 // re-creates the cloud document if it is missing and hydrates the
                 // local avatar file, so signing in after a reinstall restores everything.
                 val profileRepository = com.example.poultrysense.data.repository.ProfileRepository(this@LoginActivity)
                 val finalUser = profileRepository.loadProfile(user)
+
+                // Restore this specific user's barn zones and scan history from the cloud
+                try {
+                    FarmZoneManager.fetchZonesFromCloud(this@LoginActivity)
+                } catch (_: Exception) {}
+                try {
+                    CheckupSessionManager.refreshFromCloud(this@LoginActivity)
+                } catch (_: Exception) {}
 
                 val cloudError = profileRepository.lastSyncError
                 val permissionDenied = cloudError?.message

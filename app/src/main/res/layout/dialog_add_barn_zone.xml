@@ -31,7 +31,7 @@
                 android:fontFamily="sans-serif-black"
                 android:letterSpacing="-0.02"
                 android:text="Register Barn"
-                android:textColor="@color/text_primary"
+                android:textColor="#000000"
                 android:textSize="20sp" />
 
             <TextView
@@ -40,7 +40,7 @@
                 android:layout_marginTop="2dp"
                 android:fontFamily="sans-serif-medium"
                 android:text="Add a barn to PoultrySense • maximum 3 barns"
-                android:textColor="@color/text_muted"
+                android:textColor="#1F2937"
                 android:textSize="12sp" />
         </LinearLayout>
 
@@ -69,6 +69,8 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginBottom="10dp"
+        app:hintTextColor="#000000"
+        android:textColorHint="#374151"
         android:hint="Barn / House Name (e.g. North Barn)">
 
         <com.google.android.material.textfield.TextInputEditText
@@ -77,6 +79,7 @@
             android:layout_height="wrap_content"
             android:fontFamily="sans-serif-medium"
             android:inputType="textCapWords"
+            android:textColor="#000000"
             android:maxLines="1" />
     </com.google.android.material.textfield.TextInputLayout>
 
@@ -87,6 +90,8 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginBottom="10dp"
+        app:hintTextColor="#000000"
+        android:textColorHint="#374151"
         android:hint="Pen / Zone Name (optional, e.g. Main Pen)">
 
         <com.google.android.material.textfield.TextInputEditText
@@ -95,6 +100,7 @@
             android:layout_height="wrap_content"
             android:fontFamily="sans-serif-medium"
             android:inputType="textCapWords"
+            android:textColor="#000000"
             android:maxLines="1" />
     </com.google.android.material.textfield.TextInputLayout>
 
@@ -105,6 +111,10 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginBottom="10dp"
+        app:helperText="System limit: Fixed to 10 chickens"
+        app:helperTextTextColor="#000000"
+        app:hintTextColor="#000000"
+        android:textColorHint="#374151"
         android:hint="Flock Capacity (Head Count)">
 
         <com.google.android.material.textfield.TextInputEditText
@@ -112,7 +122,12 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:fontFamily="sans-serif-medium"
-            android:inputType="number"
+            android:inputType="none"
+            android:text="10"
+            android:focusable="false"
+            android:clickable="false"
+            android:cursorVisible="false"
+            android:textColor="#000000"
             android:maxLines="1" />
     </com.google.android.material.textfield.TextInputLayout>
 
@@ -130,7 +145,7 @@
             android:layout_height="wrap_content"
             android:fontFamily="sans-serif-bold"
             android:text="Hardware Device Assignment"
-            android:textColor="@color/text_primary"
+            android:textColor="#000000"
             android:textSize="12sp" />
 
         <LinearLayout
@@ -146,7 +161,7 @@
                 android:layout_weight="1"
                 android:fontFamily="sans-serif-medium"
                 android:text="📷 Assign AI Camera Station"
-                android:textColor="@color/text_secondary"
+                android:textColor="#000000"
                 android:textSize="12sp" />
 
             <com.google.android.material.materialswitch.MaterialSwitch
@@ -169,7 +184,7 @@
                 android:layout_weight="1"
                 android:fontFamily="sans-serif-medium"
                 android:text="🌡️ Pair ESP32 DHT22 Sensor"
-                android:textColor="@color/text_secondary"
+                android:textColor="#000000"
                 android:textSize="12sp" />
 
             <com.google.android.material.materialswitch.MaterialSwitch
@@ -187,6 +202,8 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginBottom="16dp"
+        app:hintTextColor="#000000"
+        android:textColorHint="#374151"
         android:hint="Description / Purpose (Optional)">
 
         <com.google.android.material.textfield.TextInputEditText
@@ -195,6 +212,7 @@
             android:layout_height="wrap_content"
             android:fontFamily="sans-serif-medium"
             android:inputType="textCapSentences"
+            android:textColor="#000000"
             android:maxLines="2" />
     </com.google.android.material.textfield.TextInputLayout>
 

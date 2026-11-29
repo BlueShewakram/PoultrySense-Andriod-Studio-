@@ -738,9 +738,9 @@ class ProfileFragment : Fragment() {
         // Sign Out
         binding.btnSignOut.setOnClickListener {
             context?.let {
-                // Remove the device-local avatar so the next account cannot inherit it.
-                File(it.filesDir, "profile_avatar.jpg").delete()
-                UserPreferences.clearUser(it)
+                // Completely clear device-local account data (user profile, custom barns, scan sessions, avatar)
+                // so the next account cannot inherit any state.
+                UserPreferences.clearAllUserData(it)
             }
             authRepository.signOut()
             Toast.makeText(context, "Signed out of PoultrySense", Toast.LENGTH_SHORT).show()

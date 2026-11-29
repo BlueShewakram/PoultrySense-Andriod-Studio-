@@ -175,7 +175,6 @@ class BarnZoneSelectionBottomSheet : BottomSheetDialogFragment() {
         dialogBinding.btnSaveCustomZone.setOnClickListener {
             val barnName = dialogBinding.etBarnName.text?.toString()?.trim().orEmpty()
             val zoneName = dialogBinding.etZoneName.text?.toString()?.trim().orEmpty()
-            val capacityStr = dialogBinding.etCapacity.text?.toString()?.trim().orEmpty()
             val desc = dialogBinding.etDesc.text?.toString()?.trim().orEmpty()
 
             if (barnName.isBlank()) {
@@ -185,7 +184,7 @@ class BarnZoneSelectionBottomSheet : BottomSheetDialogFragment() {
             val effectiveZoneName = zoneName.ifBlank { "Main Pen" }
             dialogBinding.tilZoneName.error = null
 
-            val capacity = capacityStr.toIntOrNull() ?: 50
+            val capacity = FarmZoneManager.FLOCK_CAPACITY_LIMIT
             val hasCamera = dialogBinding.switchAssignCamera.isChecked
             val hasSensor = dialogBinding.switchAssignSensor.isChecked
 

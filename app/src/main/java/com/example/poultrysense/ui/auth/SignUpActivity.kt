@@ -12,6 +12,8 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.widget.doOnTextChanged
 import androidx.lifecycle.lifecycleScope
 import com.example.poultrysense.R
+import com.example.poultrysense.data.FarmZoneManager
+import com.example.poultrysense.data.UserPreferences
 import com.example.poultrysense.data.repository.AuthRepository
 import com.example.poultrysense.databinding.ActivitySignUpBinding
 import com.example.poultrysense.ui.MainActivity
@@ -219,10 +221,18 @@ class SignUpActivity : AppCompatActivity() {
             setLoading(false)
 
             result.onSuccess { user ->
+                // Wipe any old account remnants on this phone
+                UserPreferences.clearAllUserData(this@SignUpActivity)
+                UserPreferences.saveUser(this@SignUpActivity, user)
+
                 // Persist the new profile document immediately so it can be restored
                 // on any other device (or after an uninstall/reinstall).
                 val profileRepository = com.example.poultrysense.data.repository.ProfileRepository(this@SignUpActivity)
                 val saveResult = profileRepository.saveProfile(user.uid, user)
+
+                // Fresh default barn named after their farm name, synced up to their account in cloud
+                FarmZoneManager.resetToDefault(this@SignUpActivity)
+                FarmZoneManager.syncZonesToFirebase(this@SignUpActivity)
 
                 val message = if (saveResult.isSuccess) {
                     "Account created! Welcome, ${user.firstName}."

@@ -46,6 +46,7 @@ object CheckupSessionManager {
     private const val KEY_SCHEDULE_DATE_MILLIS = "key_schedule_date_millis"
     private const val KEY_SESSION_HISTORY = "key_session_history"
     private const val KEY_SESSION_COUNTER = "key_session_counter"
+    private const val KEY_LAST_UID = "key_last_session_uid"
 
     private fun getPrefs(context: Context): SharedPreferences {
         return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -255,8 +256,13 @@ object CheckupSessionManager {
         val effectiveZoneName = zoneName.ifBlank { activeZone.zoneName }
 
         val prefs = getPrefs(context)
+        val currentUid = UserPreferences.getCachedUser(context)?.uid.orEmpty()
         val counter = prefs.getInt(KEY_SESSION_COUNTER, 0) + 1
-        prefs.edit().putInt(KEY_SESSION_COUNTER, counter).apply()
+        val editor = prefs.edit().putInt(KEY_SESSION_COUNTER, counter)
+        if (currentUid.isNotEmpty()) {
+            editor.putString(KEY_LAST_UID, currentUid)
+        }
+        editor.apply()
 
         val cal = Calendar.getInstance()
         val dateStr = SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(cal.time)
@@ -313,7 +319,20 @@ object CheckupSessionManager {
     }
 
     fun getCompletedSessions(context: Context): List<ScanSession> {
+        val currentUid = UserPreferences.getCachedUser(context)?.uid.orEmpty()
         val prefs = getPrefs(context)
+        val savedUid = prefs.getString(KEY_LAST_UID, null)
+
+        // If user changed or logged out, do not return previous user's sessions
+        if (savedUid != null && currentUid.isNotEmpty() && savedUid != currentUid) {
+            prefs.edit()
+                .remove(KEY_SESSION_HISTORY)
+                .remove(KEY_SESSION_COUNTER)
+                .putString(KEY_LAST_UID, currentUid)
+                .apply()
+            return emptyList()
+        }
+
         val json = prefs.getString(KEY_SESSION_HISTORY, null)
         if (!json.isNullOrEmpty()) {
             try {
@@ -358,6 +377,36 @@ object CheckupSessionManager {
         } catch (_: Exception) {}
     }
 
+    /**
+     * Clears local session history, counters, active scan timers, and schedule preferences.
+     * Invoked when signing out, signing up, or switching accounts.
+     */
+    fun clearSessionData(context: Context) {
+        if (isSessionActive(context)) {
+            try {
+                stopSession(context)
+            } catch (_: Exception) {}
+        }
+        val prefs = getPrefs(context)
+        prefs.edit()
+            .remove(KEY_SESSION_HISTORY)
+            .remove(KEY_SESSION_COUNTER)
+            .remove(KEY_LAST_UID)
+            .remove(KEY_IS_ACTIVE)
+            .remove(KEY_START_TIME)
+            .remove(KEY_DURATION_MINS)
+            .remove(KEY_ACTIVE_BARN_ID)
+            .remove(KEY_ACTIVE_BARN_NAME)
+            .remove(KEY_ACTIVE_ZONE_NAME)
+            .remove(KEY_SCHEDULE_ENABLED)
+            .remove(KEY_SCHEDULE_HOUR)
+            .remove(KEY_SCHEDULE_MINUTE)
+            .remove(KEY_SCHEDULE_DURATION)
+            .remove(KEY_SCHEDULE_REPEAT)
+            .remove(KEY_SCHEDULE_DATE_MILLIS)
+            .apply()
+    }
+
     private fun isLegacyDemoSession(session: ScanSession): Boolean {
         if (session.id !in setOf("session-106", "session-107", "session-108")) return false
         return session.date == "Sep 13, 2026" || session.date == "Sep 12, 2026"
@@ -382,9 +431,21 @@ object CheckupSessionManager {
      * History show the same completed scans after a reinstall or on another device.
      */
     suspend fun refreshFromCloud(context: Context): List<ScanSession> {
-        val local = getCompletedSessions(context)
         val uid = UserPreferences.getCachedUser(context)?.uid
-        if (uid.isNullOrBlank()) return local
+        if (uid.isNullOrBlank()) return getCompletedSessions(context)
+
+        val prefs = getPrefs(context)
+        val savedUid = prefs.getString(KEY_LAST_UID, null)
+        if (savedUid != null && savedUid != uid) {
+            // User switched or fresh login; wipe stale local sessions from previous user
+            prefs.edit()
+                .remove(KEY_SESSION_HISTORY)
+                .remove(KEY_SESSION_COUNTER)
+                .putString(KEY_LAST_UID, uid)
+                .apply()
+        } else if (savedUid == null) {
+            prefs.edit().putString(KEY_LAST_UID, uid).apply()
+        }
 
         val snapshot = try {
             withTimeoutOrNull(8_000L) {
@@ -408,9 +469,16 @@ object CheckupSessionManager {
             }
         } catch (_: Exception) {
             null
-        } ?: return local
+        }
 
-        if (!snapshot.exists()) return local
+        if (snapshot == null) {
+            return getCompletedSessions(context)
+        }
+
+        if (!snapshot.exists()) {
+            // Cloud has 0 sessions for this user. Return only sessions verified for this user.
+            return getCompletedSessions(context)
+        }
 
         val cloud = snapshot.children.mapNotNull { child ->
             try {
@@ -421,7 +489,7 @@ object CheckupSessionManager {
         }.filterNot { isLegacyDemoSession(it) }
             .map { normalizeLegacySession(context, it) }
 
-        if (cloud.isEmpty()) return local
+        val local = getCompletedSessions(context)
 
         val merged = (cloud + local)
             .filterNot { isLegacyDemoSession(it) }
@@ -430,11 +498,11 @@ object CheckupSessionManager {
             .sortedByDescending { sessionCounter(it) }
             .take(30)
 
-        val prefs = getPrefs(context)
         val highestCounter = merged.maxOfOrNull { sessionCounter(it) }?.toInt() ?: 0
         prefs.edit()
             .putString(KEY_SESSION_HISTORY, Gson().toJson(merged))
             .putInt(KEY_SESSION_COUNTER, maxOf(prefs.getInt(KEY_SESSION_COUNTER, 0), highestCounter))
+            .putString(KEY_LAST_UID, uid)
             .apply()
         return merged
     }

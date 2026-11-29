@@ -159,7 +159,7 @@ class AlertsFragment : Fragment() {
                             FarmAlert(
                                 id = "live-${child.key}",
                                 severity = alertSeverity,
-                                title = "${tag.displayLabel} • ${TierLabels.forTier(tier.ifBlank { "Needs Attention" })}",
+                                title = "Chicken #$cid • ${TierLabels.forTier(tier.ifBlank { "Needs Attention" })}",
                                 description = description,
                                 timeAgo = "Live",
                                 timestamp = timestamp,
@@ -301,7 +301,7 @@ class AlertsFragment : Fragment() {
         return FarmAlert(
             id = "scan-${session.id}-chicken-${detail.chickenId}",
             severity = alertSeverity,
-            title = "${tag.displayLabel} • ${TierLabels.forTier(tier)}",
+            title = "Chicken #${detail.chickenId} • ${TierLabels.forTier(tier)}",
             description = description,
             timeAgo = session.time,
             timestamp = session.loggedAt,

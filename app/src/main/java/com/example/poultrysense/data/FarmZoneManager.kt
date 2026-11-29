@@ -3,6 +3,13 @@ package com.example.poultrysense.data
 import android.content.Context
 import android.content.SharedPreferences
 import com.example.poultrysense.data.models.BarnZone
+import com.google.firebase.database.DataSnapshot
+import com.google.firebase.database.DatabaseError
+import com.google.firebase.database.ValueEventListener
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import java.util.concurrent.CopyOnWriteArrayList
@@ -27,6 +34,9 @@ object FarmZoneManager {
     /** The farm map and dashboard support a maximum of three barns. */
     const val MAX_BARNS = 3
 
+    /** Fixed flock capacity: the system caters to 10 chickens maximum. */
+    const val FLOCK_CAPACITY_LIMIT = 10
+
     /**
      * The starter zone is generated from the farmer's real farm name instead of
      * shipping demo barns ("Barn Alpha", "Barn Beta") in the UI.
@@ -42,7 +52,7 @@ object FarmZoneManager {
             id = DEFAULT_ZONE_ID,
             barnName = farmName,
             zoneName = "Zone 1 (Main Pen)",
-            totalCapacity = 0,
+            totalCapacity = FLOCK_CAPACITY_LIMIT,
             hasLiveHardware = true,
             hasCamera = true,
             hasSensor = true,
@@ -198,6 +208,7 @@ object FarmZoneManager {
             val camName = if (hasCam) "Camera $camChannel" else "No Camera Assigned"
 
             raw.copy(
+                totalCapacity = FLOCK_CAPACITY_LIMIT,
                 hasLiveHardware = hasCam || hasSens,
                 hasCamera = hasCam,
                 hasSensor = hasSens,
@@ -285,7 +296,7 @@ object FarmZoneManager {
             id = id,
             barnName = cleanBarn,
             zoneName = cleanZone,
-            totalCapacity = if (capacity > 0) capacity else 50,
+            totalCapacity = FLOCK_CAPACITY_LIMIT,
             hasLiveHardware = hasActualCam || hasSensor,
             hasCamera = hasActualCam,
             hasSensor = hasSensor,
@@ -385,6 +396,137 @@ object FarmZoneManager {
                 e.printStackTrace()
             }
         }
+    }
+
+    /**
+     * Resets all custom barns, selections, and hardware assignments to a fresh default state.
+     * Called on account logout, signup, or user switch.
+     */
+    fun resetToDefault(context: Context) {
+        val prefs = getPrefs(context)
+        val editor = prefs.edit()
+        editor.remove(KEY_CUSTOM_ZONES_JSON)
+        editor.remove(KEY_SELECTED_ZONE_ID)
+        editor.remove(KEY_ASSIGNED_CAMERA_ZONE_ID)
+        editor.remove(KEY_ASSIGNED_SENSOR_ZONE_ID)
+        editor.remove(KEY_DEFAULT_ZONE_DELETED)
+
+        for (key in prefs.all.keys) {
+            if (key.startsWith(KEY_ZONE_CAMERA_PREFIX)) {
+                editor.remove(key)
+            }
+        }
+
+        editor.putInt(KEY_ZONE_CAMERA_PREFIX + DEFAULT_ZONE_ID, 1)
+        editor.putString(KEY_ASSIGNED_CAMERA_ZONE_ID, DEFAULT_ZONE_ID)
+        editor.putString(KEY_ASSIGNED_SENSOR_ZONE_ID, DEFAULT_ZONE_ID)
+        editor.putString(KEY_SELECTED_ZONE_ID, DEFAULT_ZONE_ID)
+        editor.apply()
+
+        notifyListeners(getDefaultZone(context))
+    }
+
+    /**
+     * Pulls the user's saved barn zones from Firebase Realtime Database:
+     * /users/{uid}/farms/zones
+     * If no cloud zones exist, initializes the default starter zone and syncs it.
+     */
+    suspend fun fetchZonesFromCloud(context: Context): List<BarnZone> {
+        val uid = UserPreferences.getCachedUser(context)?.uid
+        if (uid.isNullOrBlank()) {
+            return getAllZones(context)
+        }
+
+        val snapshot = try {
+            withTimeoutOrNull(5000L) {
+                suspendCancellableCoroutine<DataSnapshot> { cont ->
+                    val ref = FirebaseConfig.database()
+                        .getReference("users")
+                        .child(uid)
+                        .child("farms")
+                        .child("zones")
+                    val listener = object : ValueEventListener {
+                        override fun onDataChange(snapshot: DataSnapshot) {
+                            if (cont.isActive) cont.resume(snapshot)
+                        }
+
+                        override fun onCancelled(error: DatabaseError) {
+                            if (cont.isActive) cont.resumeWithException(error.toException())
+                        }
+                    }
+                    ref.addListenerForSingleValueEvent(listener)
+                    cont.invokeOnCancellation {
+                        ref.removeEventListener(listener)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+
+        if (snapshot == null || !snapshot.exists()) {
+            // First time setup or no cloud zones: reset to clean default and sync up
+            resetToDefault(context)
+            syncZonesToFirebase(context)
+            return getAllZones(context)
+        }
+
+        val cloudZones = snapshot.children.mapNotNull { child ->
+            try {
+                gson.fromJson(gson.toJson(child.value), BarnZone::class.java)
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        if (cloudZones.isEmpty()) {
+            resetToDefault(context)
+            syncZonesToFirebase(context)
+            return getAllZones(context)
+        }
+
+        // Apply cloud zones to local prefs
+        val prefs = getPrefs(context)
+        val editor = prefs.edit()
+
+        editor.remove(KEY_CUSTOM_ZONES_JSON)
+        for (key in prefs.all.keys) {
+            if (key.startsWith(KEY_ZONE_CAMERA_PREFIX)) {
+                editor.remove(key)
+            }
+        }
+
+        val customZones = cloudZones.filter { it.isCustom || it.id != DEFAULT_ZONE_ID }
+        if (customZones.isNotEmpty()) {
+            editor.putString(KEY_CUSTOM_ZONES_JSON, gson.toJson(customZones))
+        }
+
+        val hasDefault = cloudZones.any { it.id == DEFAULT_ZONE_ID }
+        editor.putBoolean(KEY_DEFAULT_ZONE_DELETED, !hasDefault)
+
+        // Restore camera channel assignments
+        for (z in cloudZones) {
+            if (z.cameraChannelId > 0) {
+                editor.putInt(KEY_ZONE_CAMERA_PREFIX + z.id, z.cameraChannelId)
+                if (z.cameraChannelId == 1) {
+                    editor.putString(KEY_ASSIGNED_CAMERA_ZONE_ID, z.id)
+                }
+            }
+        }
+
+        // Active zone
+        val currentActiveId = prefs.getString(KEY_SELECTED_ZONE_ID, DEFAULT_ZONE_ID)
+        val activeExists = cloudZones.any { it.id == currentActiveId }
+        val targetActive = if (activeExists) {
+            cloudZones.first { it.id == currentActiveId }
+        } else {
+            cloudZones.first()
+        }
+        editor.putString(KEY_SELECTED_ZONE_ID, targetActive.id)
+        editor.apply()
+
+        notifyListeners(targetActive)
+        return getAllZones(context)
     }
 
     /**

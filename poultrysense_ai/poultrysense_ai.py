@@ -778,9 +778,8 @@ behavior_history_sample_times = {}
 behavior_stats_cache = {}
 behavior_baseline_cache = {}
 
-# Limit active tracked subjects (defaults to 3 for cage video simulation bantres.mp4, 10 for open live coop)
-_sim_video = os.environ.get("POULTRYSENSE_VIDEO_SOURCE", "").strip()
-MAX_TRACKED_CHICKENS = int(os.environ.get("POULTRYSENSE_MAX_TRACKED_CHICKENS", "3" if _sim_video else "10"))
+# Limit active tracked subjects: fixed system capacity for 10 chickens
+MAX_TRACKED_CHICKENS = int(os.environ.get("POULTRYSENSE_MAX_TRACKED_CHICKENS", "10"))
 
 # --- Camera Configuration ---
 # Camera index: 1 = external USB camera ("HD Camera")

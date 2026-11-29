@@ -35,6 +35,23 @@ object UserPreferences {
             .apply()
     }
 
+    /**
+     * Clears all user-specific data from the device including cached profile,
+     * local avatar file, farm barns/zones, and scan history.
+     */
+    fun clearAllUserData(context: Context) {
+        clearUser(context)
+        try {
+            java.io.File(context.filesDir, "profile_avatar.jpg").delete()
+        } catch (_: Exception) {}
+        try {
+            FarmZoneManager.resetToDefault(context)
+        } catch (_: Exception) {}
+        try {
+            CheckupSessionManager.clearSessionData(context)
+        } catch (_: Exception) {}
+    }
+
     /** Marks that the last database write failed and should be retried on the next launch. */
     fun markPendingSync(context: Context) {
         getPrefs(context).edit().putBoolean(KEY_PENDING_SYNC, true).apply()

@@ -353,4 +353,9 @@ class DetectionOverlayView @JvmOverloads constructor(
             postInvalidateOnAnimation()
         }
     }
+
+    /** Returns true if there are currently live bounding boxes visible on screen. */
+    fun hasActiveTracks(): Boolean {
+        return activeTracks.values.any { it.isAlive && it.currentAlpha > 0.05f }
+    }
 }

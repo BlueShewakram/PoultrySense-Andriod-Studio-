@@ -37,27 +37,22 @@ object AlertCardBinder {
                 layoutAlertLocation.visibility = View.GONE
             }
 
-            // Physical chicken tag band (identity, not severity)
+            // Chicken identity badge (clean neutral tag, no color coding)
             val tagInfo = ChickenTagHelper.resolveTag(alert.chickenId, alert.title, alert.description)
             if (tagInfo != null) {
                 layoutChickenTag.visibility = View.VISIBLE
-                tvChickenTagText.text = "${tagInfo.colorName} TAG #${tagInfo.tagNumber}"
+                tvChickenTagText.text = "Chicken #${tagInfo.tagNumber}"
+                viewChickenTagDot.visibility = View.GONE
 
                 val density = context.resources.displayMetrics.density
                 val chipBg = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = 14f * density
-                    setColor(Color.parseColor(tagInfo.chipBgHex))
-                    setStroke((1 * density).toInt(), Color.parseColor(tagInfo.chipBorderHex))
+                    setColor(Color.parseColor("#F1F5F9"))
+                    setStroke((1 * density).toInt(), Color.parseColor("#CBD5E1"))
                 }
                 layoutChickenTag.background = chipBg
-
-                val dotBg = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(Color.parseColor(tagInfo.colorHex))
-                }
-                viewChickenTagDot.background = dotBg
-                tvChickenTagText.setTextColor(Color.parseColor(tagInfo.chipTextHex))
+                tvChickenTagText.setTextColor(Color.parseColor("#334155"))
             } else {
                 layoutChickenTag.visibility = View.GONE
             }
