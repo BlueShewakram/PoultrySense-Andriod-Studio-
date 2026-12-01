@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginTop="8dp"
+    android:background="@drawable/bg_date_chip"
+    android:orientation="vertical"
+    android:padding="12dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/tvDayTitle"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:fontFamily="sans-serif-black"
+            android:text="Day 1"
+            android:textColor="@color/text_primary"
+            android:textSize="13.5sp" />
+
+        <TextView
+            android:id="@+id/tvDayVerdict"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_healthy_badge"
+            android:fontFamily="sans-serif-bold"
+            android:paddingHorizontal="8dp"
+            android:paddingVertical="3dp"
+            android:text="Healthy"
+            android:textColor="@color/primary"
+            android:textSize="10.5sp" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/tvDayMeta"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="3dp"
+        android:fontFamily="sans-serif-medium"
+        android:text="Dec 1, 2026 • 4h target • 10 birds"
+        android:textColor="@color/text_muted"
+        android:textSize="11.5sp" />
+
+    <TextView
+        android:id="@+id/tvDayBaseline"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:fontFamily="sans-serif"
+        android:text="Baseline: Walk 35% • Peck 25% • Rest 25% • Stand 15%"
+        android:textColor="#334155"
+        android:textSize="12sp" />
+
+    <TextView
+        android:id="@+id/tvDayVideoLink"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:background="?attr/selectableItemBackground"
+        android:fontFamily="sans-serif-bold"
+        android:paddingVertical="2dp"
+        android:text="▶ View Recorded Video"
+        android:textColor="@color/primary"
+        android:textSize="11.5sp"
+        android:visibility="gone" />
+
+</LinearLayout>

@@ -12,7 +12,9 @@ import com.example.poultrysense.data.CheckupSessionManager
 import com.example.poultrysense.data.FarmZoneManager
 import com.example.poultrysense.data.models.ScanSession
 import com.example.poultrysense.databinding.FragmentHistoryBinding
+import com.example.poultrysense.ui.MainActivity
 import com.google.android.material.chip.Chip
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.launch
 
 class HistoryFragment : Fragment() {
@@ -21,6 +23,7 @@ class HistoryFragment : Fragment() {
     private val binding get() = _binding!!
     private lateinit var historyAdapter: HistoryAdapter
     private var allSessions: List<ScanSession> = emptyList()
+    private var allBatches: List<CheckupSessionManager.BatchGroup> = emptyList()
     private var selectedBarnFilter: String = ALL_FILTER
     private val barnChipIds = mutableMapOf<Int, String>()
 
@@ -36,7 +39,26 @@ class HistoryFragment : Fragment() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
 
-        historyAdapter = HistoryAdapter(emptyList())
+        historyAdapter = HistoryAdapter(
+            batches = emptyList(),
+            onContinueBatch = { batch ->
+                val ctx = context ?: return@HistoryAdapter
+                CheckupSessionManager.setPendingContinueBatchId(ctx, batch.batchId)
+                (activity as? MainActivity)?.navigateToTab(R.id.navigation_monitor)
+            },
+            onDoneBatch = { batch ->
+                val ctx = context ?: return@HistoryAdapter
+                MaterialAlertDialogBuilder(ctx)
+                    .setTitle("Done Monitoring ${batch.batchName}?")
+                    .setMessage("Mark this batch as completed after ${batch.days.size} day(s)? You can still view its daily baselines in History.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Done") { _, _ ->
+                        CheckupSessionManager.markBatchCompleted(ctx, batch.batchId)
+                        loadSessions()
+                    }
+                    .show()
+            }
+        )
 
         binding.rvHistory.apply {
             layoutManager = LinearLayoutManager(context)
@@ -52,6 +74,17 @@ class HistoryFragment : Fragment() {
         }
 
         setupFilterChips()
+
+        binding.btnSeedTestBatch.setOnClickListener {
+            val ctx = context ?: return@setOnClickListener
+            CheckupSessionManager.seedTestBatch(ctx)
+            loadSessions()
+            android.widget.Toast.makeText(
+                ctx,
+                "Added Test Flock Batch (Day 1). Tap 'Continue Day 2' to test!",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+        }
 
         binding.btnClearHistory.setOnClickListener {
             val ctx = context ?: return@setOnClickListener
@@ -146,15 +179,16 @@ class HistoryFragment : Fragment() {
     private fun loadSessions() {
         val ctx = context ?: return
         allSessions = CheckupSessionManager.getCompletedSessions(ctx)
+        allBatches = CheckupSessionManager.getAllBatches(ctx)
         rebuildBarnFilters()
         applyFilter()
     }
 
     private fun applyFilter() {
         val filtered = if (selectedBarnFilter == ALL_FILTER) {
-            allSessions
+            allBatches
         } else {
-            allSessions.filter { it.barnName.orEmpty().equals(selectedBarnFilter, ignoreCase = true) }
+            allBatches.filter { it.barnName.equals(selectedBarnFilter, ignoreCase = true) }
         }
         historyAdapter.updateData(filtered)
 

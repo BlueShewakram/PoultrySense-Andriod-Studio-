@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.example.poultrysense.data.models.BarnZone
 import com.example.poultrysense.data.models.ChickenSessionDetail
+import com.example.poultrysense.data.models.DayBaseline
 import com.example.poultrysense.data.models.ScanSession
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
@@ -47,6 +48,22 @@ object CheckupSessionManager {
     private const val KEY_SESSION_HISTORY = "key_session_history"
     private const val KEY_SESSION_COUNTER = "key_session_counter"
     private const val KEY_LAST_UID = "key_last_session_uid"
+    private const val KEY_ACTIVE_BATCH_ID = "key_active_batch_id"
+    private const val KEY_ACTIVE_BATCH_NAME = "key_active_batch_name"
+    private const val KEY_ACTIVE_DAY_NUMBER = "key_active_day_number"
+    private const val KEY_BATCH_COUNTER = "key_batch_counter"
+    private const val KEY_PENDING_CONTINUE_BATCH_ID = "key_pending_continue_batch_id"
+
+    data class BatchGroup(
+        val batchId: String,
+        val batchName: String,
+        val barnName: String,
+        val zoneName: String,
+        val isCompleted: Boolean,
+        val latestDayNumber: Int,
+        val latestVerdict: String,
+        val days: List<ScanSession>
+    )
 
     private fun getPrefs(context: Context): SharedPreferences {
         return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -97,12 +114,57 @@ object CheckupSessionManager {
         return true
     }
 
+    fun getActiveBatchId(context: Context): String =
+        getPrefs(context).getString(KEY_ACTIVE_BATCH_ID, "") ?: ""
+
+    fun getActiveBatchName(context: Context): String =
+        getPrefs(context).getString(KEY_ACTIVE_BATCH_NAME, "") ?: ""
+
+    fun getActiveDayNumber(context: Context): Int =
+        getPrefs(context).getInt(KEY_ACTIVE_DAY_NUMBER, 1)
+
+    fun getDurationMinutes(context: Context): Int =
+        getPrefs(context).getInt(KEY_DURATION_MINS, 240)
+
+    fun setPendingContinueBatchId(context: Context, batchId: String?) {
+        getPrefs(context).edit().putString(KEY_PENDING_CONTINUE_BATCH_ID, batchId ?: "").apply()
+    }
+
+    fun consumePendingContinueBatchId(context: Context): String? {
+        val prefs = getPrefs(context)
+        val id = prefs.getString(KEY_PENDING_CONTINUE_BATCH_ID, null)?.takeIf { it.isNotBlank() }
+        if (id != null) {
+            prefs.edit().remove(KEY_PENDING_CONTINUE_BATCH_ID).apply()
+        }
+        return id
+    }
+
+    fun createNewBatch(context: Context, customName: String? = null): Pair<String, String> {
+        val prefs = getPrefs(context)
+        val nextNum = prefs.getInt(KEY_BATCH_COUNTER, 0) + 1
+        prefs.edit().putInt(KEY_BATCH_COUNTER, nextNum).apply()
+        val batchId = "batch_${System.currentTimeMillis()}_$nextNum"
+        val batchName = customName?.takeIf { it.isNotBlank() } ?: "Batch #$nextNum"
+        return batchId to batchName
+    }
+
     fun startSession(
         context: Context,
-        durationMinutes: Int = 30,
-        barnZone: BarnZone? = null
+        durationMinutes: Int = 240,
+        barnZone: BarnZone? = null,
+        batchId: String = "",
+        batchName: String = "",
+        dayNumber: Int = 1
     ) {
         val targetZone = barnZone ?: FarmZoneManager.getActiveZone(context)
+        val (effBatchId, effBatchName) = if (batchId.isNotBlank()) {
+            batchId to batchName.ifBlank { "Batch" }
+        } else {
+            createNewBatch(context)
+        }
+        val effDay = dayNumber.coerceAtLeast(1)
+        val durationHours = if (durationMinutes > 0) (durationMinutes / 60).coerceIn(1, 7) else 4
+
         getPrefs(context).edit()
             .putBoolean(KEY_IS_ACTIVE, true)
             .putLong(KEY_START_TIME, System.currentTimeMillis())
@@ -110,8 +172,17 @@ object CheckupSessionManager {
             .putString(KEY_ACTIVE_BARN_ID, targetZone.id)
             .putString(KEY_ACTIVE_BARN_NAME, targetZone.barnName)
             .putString(KEY_ACTIVE_ZONE_NAME, targetZone.zoneName)
+            .putString(KEY_ACTIVE_BATCH_ID, effBatchId)
+            .putString(KEY_ACTIVE_BATCH_NAME, effBatchName)
+            .putInt(KEY_ACTIVE_DAY_NUMBER, effDay)
             .apply()
-        notifyScanEvent(context, "/scan/start", null)
+
+        val startPayload = JSONObject()
+            .put("batch_id", effBatchId)
+            .put("day_number", effDay)
+            .put("duration_hours", durationHours)
+            .toString()
+        notifyScanEvent(context, "/scan/start", startPayload)
     }
 
     fun stopSession(
@@ -130,6 +201,11 @@ object CheckupSessionManager {
         val barnId = barnZone?.id ?: prefs.getString(KEY_ACTIVE_BARN_ID, fallbackActive.id) ?: fallbackActive.id
         val barnName = barnZone?.barnName ?: prefs.getString(KEY_ACTIVE_BARN_NAME, fallbackActive.barnName) ?: fallbackActive.barnName
         val zoneName = barnZone?.zoneName ?: prefs.getString(KEY_ACTIVE_ZONE_NAME, fallbackActive.zoneName) ?: fallbackActive.zoneName
+        val batchId = prefs.getString(KEY_ACTIVE_BATCH_ID, "") ?: ""
+        val batchName = prefs.getString(KEY_ACTIVE_BATCH_NAME, "") ?: ""
+        val dayNumber = prefs.getInt(KEY_ACTIVE_DAY_NUMBER, 1)
+        val durationMins = prefs.getInt(KEY_DURATION_MINS, 240)
+        val durationHours = if (durationMins > 0) (durationMins / 60).coerceIn(1, 7) else 4
 
         prefs.edit()
             .putBoolean(KEY_IS_ACTIVE, false)
@@ -145,7 +221,6 @@ object CheckupSessionManager {
                 val request = Request.Builder().url("$baseUrl/scan/stop").post(body).build()
                 scanHttpClient.newCall(request).enqueue(object : Callback {
                     override fun onFailure(call: Call, e: IOException) {
-                        // Fall back to app's local detections
                         val session = recordCompletedSession(
                             context = context,
                             totalFlock = totalFlock,
@@ -154,7 +229,11 @@ object CheckupSessionManager {
                             barnId = barnId,
                             barnName = barnName,
                             zoneName = zoneName,
-                            chickenDetails = chickenDetails
+                            chickenDetails = chickenDetails,
+                            batchId = batchId,
+                            batchName = batchName,
+                            dayNumber = dayNumber,
+                            durationHours = durationHours
                         )
                         onComplete?.invoke(session)
                     }
@@ -164,6 +243,11 @@ object CheckupSessionManager {
                         var effHealthy = healthyCount
                         var effIll = illCount
                         var effDetails = chickenDetails
+                        var effDurationSec = 0.0
+                        var effDayVerdict = ""
+                        var effBaseline: DayBaseline? = null
+                        var effVideoPath = ""
+                        var effVideoUrl = ""
 
                         try {
                             if (response.isSuccessful) {
@@ -176,6 +260,26 @@ object CheckupSessionManager {
                                     val srvAlerts = json.optInt("alerts", 0)
                                     val srvHealthy = json.optInt("healthy", -1)
                                     val effectiveIll = if (srvIll >= 0) srvIll else (srvWarnings + srvAlerts)
+
+                                    effDurationSec = json.optDouble("duration_sec", 0.0)
+                                    effDayVerdict = json.optString("day_verdict", "")
+                                    effVideoPath = json.optString("video_path", "")
+                                    effVideoUrl = json.optString("video_url", "")
+
+                                    val baseObj = json.optJSONObject("day_baseline")
+                                    if (baseObj != null) {
+                                        effBaseline = DayBaseline(
+                                            walkPct = baseObj.optDouble("walk_pct", 0.0),
+                                            peckPct = baseObj.optDouble("peck_pct", 0.0),
+                                            restPct = baseObj.optDouble("rest_pct", 0.0),
+                                            standPct = baseObj.optDouble("stand_pct", 0.0),
+                                            recumbentPct = baseObj.optDouble("recumbent_pct", 0.0),
+                                            avgMotion = baseObj.optDouble("avg_motion", 0.0),
+                                            dominantBehavior = baseObj.optString("dominant_behavior", "stand"),
+                                            dayVerdict = baseObj.optString("day_verdict", effDayVerdict.ifBlank { "Healthy" }),
+                                            sampleCount = baseObj.optInt("sample_count", 0)
+                                        )
+                                    }
 
                                     val srvArray = json.optJSONArray("chicken_details")
                                     val srvDetails = mutableListOf<ChickenSessionDetail>()
@@ -219,7 +323,16 @@ object CheckupSessionManager {
                             barnId = barnId,
                             barnName = barnName,
                             zoneName = zoneName,
-                            chickenDetails = effDetails
+                            chickenDetails = effDetails,
+                            batchId = batchId,
+                            batchName = batchName,
+                            dayNumber = dayNumber,
+                            durationHours = durationHours,
+                            durationSec = effDurationSec,
+                            dayVerdict = effDayVerdict,
+                            dayBaseline = effBaseline,
+                            videoPath = effVideoPath,
+                            videoUrl = effVideoUrl
                         )
                         onComplete?.invoke(session)
                     }
@@ -233,7 +346,11 @@ object CheckupSessionManager {
                     barnId = barnId,
                     barnName = barnName,
                     zoneName = zoneName,
-                    chickenDetails = chickenDetails
+                    chickenDetails = chickenDetails,
+                    batchId = batchId,
+                    batchName = batchName,
+                    dayNumber = dayNumber,
+                    durationHours = durationHours
                 )
                 onComplete?.invoke(session)
             }
@@ -248,7 +365,16 @@ object CheckupSessionManager {
         barnId: String = "",
         barnName: String = "",
         zoneName: String = "",
-        chickenDetails: List<ChickenSessionDetail> = emptyList()
+        chickenDetails: List<ChickenSessionDetail> = emptyList(),
+        batchId: String = "",
+        batchName: String = "",
+        dayNumber: Int = 1,
+        durationHours: Int = 4,
+        durationSec: Double = 0.0,
+        dayVerdict: String = "",
+        dayBaseline: DayBaseline? = null,
+        videoPath: String = "",
+        videoUrl: String = ""
     ): ScanSession {
         val activeZone = FarmZoneManager.getActiveZone(context)
         val effectiveBarnId = barnId.ifBlank { activeZone.id }
@@ -278,12 +404,26 @@ object CheckupSessionManager {
             "--"
         }
 
+        val effBatchId = batchId.ifBlank { "batch_${cal.timeInMillis}_$counter" }
+        val effBatchName = batchName.ifBlank { "Batch #$counter" }
+        val effVerdict = dayVerdict.ifBlank {
+            dayBaseline?.dayVerdict?.takeIf { it.isNotBlank() }
+                ?: when {
+                    ill > 0 -> "Action Needed"
+                    flock > 0 -> "Healthy"
+                    else -> "No Birds Detected"
+                }
+        }
+        val effBaseline = dayBaseline ?: DayBaseline(
+            dayVerdict = effVerdict
+        )
+
         val newSession = ScanSession(
             id = "session-$counter",
-            sessionNumber = "Scan #$counter",
+            sessionNumber = "$effBatchName • Day $dayNumber",
             date = dateStr,
             time = timeStr,
-            status = "Completed",
+            status = effVerdict,
             totalFlock = flock,
             healthyCount = healthy,
             illCount = ill,
@@ -292,7 +432,17 @@ object CheckupSessionManager {
             barnName = effectiveBarnName,
             zoneName = effectiveZoneName,
             chickenDetails = chickenDetails,
-            timestamp = cal.timeInMillis
+            timestamp = cal.timeInMillis,
+            batchId = effBatchId,
+            batchName = effBatchName,
+            dayNumber = dayNumber.coerceAtLeast(1),
+            durationHours = durationHours.coerceIn(1, 7),
+            durationSec = durationSec,
+            dayVerdict = effVerdict,
+            dayBaseline = effBaseline,
+            videoPath = videoPath,
+            videoUrl = videoUrl,
+            isBatchCompleted = false
         )
 
         val currentList = getCompletedSessions(context).toMutableList()
@@ -593,5 +743,105 @@ object CheckupSessionManager {
         val durStr = if (duration == 0) "Continuous" else "$duration mins"
 
         return "$repeat at $timeStr ($durStr)"
+    }
+
+    // ─── Multi-Day Batch Grouping & Completion ───
+
+    fun getAllBatches(context: Context): List<BatchGroup> {
+        val sessions = getCompletedSessions(context)
+        if (sessions.isEmpty()) return emptyList()
+
+        return sessions.groupBy { it.effectiveBatchId }
+            .map { (batchId, group) ->
+                val sortedDays = group.sortedWith(compareBy<ScanSession> { it.dayNumber }.thenBy { it.timestamp })
+                val latest = sortedDays.last()
+                val completed = sortedDays.any { it.isBatchCompleted }
+                BatchGroup(
+                    batchId = batchId,
+                    batchName = latest.effectiveBatchName,
+                    barnName = latest.barnName.ifBlank { "Main Barn" },
+                    zoneName = latest.zoneName.ifBlank { "Zone 1" },
+                    isCompleted = completed,
+                    latestDayNumber = latest.dayNumber.coerceAtLeast(sortedDays.size),
+                    latestVerdict = latest.effectiveDayVerdict,
+                    days = sortedDays
+                )
+            }
+            .sortedByDescending { it.days.maxOfOrNull { d -> d.timestamp } ?: 0L }
+    }
+
+    fun getActiveBatches(context: Context): List<BatchGroup> {
+        return getAllBatches(context).filter { !it.isCompleted }
+    }
+
+    fun getNextDayForBatch(context: Context, batchId: String): Int {
+        val batch = getAllBatches(context).firstOrNull { it.batchId == batchId } ?: return 1
+        return (batch.latestDayNumber + 1).coerceAtLeast(1)
+    }
+
+    fun markBatchCompleted(context: Context, batchId: String) {
+        val sessions = getCompletedSessions(context)
+        val updated = sessions.map { session ->
+            if (session.effectiveBatchId == batchId) {
+                session.copy(isBatchCompleted = true)
+            } else {
+                session
+            }
+        }
+        getPrefs(context).edit()
+            .putString(KEY_SESSION_HISTORY, Gson().toJson(updated))
+            .apply()
+
+        try {
+            val uid = UserPreferences.getCachedUser(context)?.uid
+            val db = FirebaseConfig.database()
+            val historyRef = if (uid.isNullOrBlank()) {
+                db.getReference("farms").child("scan_history")
+            } else {
+                db.getReference("users").child(uid).child("scan_history")
+            }
+            for (s in updated) {
+                if (s.effectiveBatchId == batchId && s.id.isNotBlank()) {
+                    historyRef.child(s.id).updateChildren(mapOf("batchCompleted" to true, "isBatchCompleted" to true))
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    /**
+     * Inserts a realistic Day 1 baseline record so the user can test
+     * "Continue Day 2", "Scan Monitoring -> Continue Previous Batch", and "Done Monitoring"
+     * even when no live chickens are in front of the camera.
+     */
+    fun seedTestBatch(context: Context): ScanSession {
+        val activeZone = FarmZoneManager.getActiveZone(context)
+        val (batchId, batchName) = createNewBatch(context, "Test Flock Batch")
+        val baseline = DayBaseline(
+            walkPct = 38.5,
+            peckPct = 24.0,
+            restPct = 25.5,
+            standPct = 12.0,
+            recumbentPct = 0.0,
+            avgMotion = 3.4,
+            dominantBehavior = "walk",
+            dayVerdict = "Healthy",
+            sampleCount = 1440
+        )
+        return recordCompletedSession(
+            context = context,
+            totalFlock = 6,
+            healthyCount = 6,
+            illCount = 0,
+            barnId = activeZone.id,
+            barnName = activeZone.barnName,
+            zoneName = activeZone.zoneName,
+            batchId = batchId,
+            batchName = batchName,
+            dayNumber = 1,
+            durationHours = 5,
+            durationSec = 18000.0,
+            dayVerdict = "Healthy",
+            dayBaseline = baseline
+        )
     }
 }

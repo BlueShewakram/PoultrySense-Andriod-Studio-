@@ -47,6 +47,7 @@ import kotlinx.coroutines.withContext
 import com.example.poultrysense.data.CheckupSessionManager
 import com.example.poultrysense.databinding.DialogScheduleCheckupBinding
 import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.timepicker.MaterialTimePicker
 import com.google.android.material.timepicker.TimeFormat
 import android.animation.ValueAnimator
@@ -324,13 +325,23 @@ class MonitorFragment : Fragment() {
         super.onResume()
         val ctx = context
         val isSessionRunning = ctx != null && CheckupSessionManager.isSessionActive(ctx)
-        updateSessionUI(isMonitoring = isSessionRunning || isStreamReceivingFrames)
+        updateSessionUI(isMonitoring = isSessionRunning)
         startSensorListener()
         val zone = if (ctx != null) FarmZoneManager.getActiveZone(ctx) else null
         if (zone != null) {
             syncStreamToActiveZone(zone)
         } else {
             startCameraStream()
+        }
+        if (ctx != null && !isSessionRunning) {
+            val pendingBatchId = CheckupSessionManager.consumePendingContinueBatchId(ctx)
+            if (!pendingBatchId.isNullOrBlank()) {
+                val batch = CheckupSessionManager.getActiveBatches(ctx).firstOrNull { it.batchId == pendingBatchId }
+                if (batch != null) {
+                    val nextDay = CheckupSessionManager.getNextDayForBatch(ctx, batch.batchId)
+                    showDurationPickerDialog(ctx, batch.batchId, batch.batchName, nextDay)
+                }
+            }
         }
     }
 
@@ -619,12 +630,7 @@ class MonitorFragment : Fragment() {
                                     if (!wasLive) {
                                         setActiveCameraLabel(true)
                                         updateActiveZoneCard()
-                                        val ctx = context
-                                        if (ctx != null && !CheckupSessionManager.isSessionActive(ctx)) {
-                                            val barnZone = FarmZoneManager.getActiveZone(ctx)
-                                            CheckupSessionManager.startSession(ctx, durationMinutes = 0, barnZone = barnZone)
-                                        }
-                                        updateSessionUI(isMonitoring = true)
+                                        updateSessionUI()
                                     }
                                     binding.mascotPopupScanner.hideWhenSignalReceived()
                                     if (binding.cardCuteMascotAlert.visibility == View.VISIBLE &&
@@ -711,11 +717,7 @@ class MonitorFragment : Fragment() {
                                             updateSessionUI(isMonitoring = false)
                                         }
                                     } else if (isStreamReceivingFrames && isConnected) {
-                                        if (ctx != null && !CheckupSessionManager.isSessionActive(ctx)) {
-                                            val barnZone = FarmZoneManager.getActiveZone(ctx)
-                                            CheckupSessionManager.startSession(ctx, durationMinutes = 0, barnZone = barnZone)
-                                        }
-                                        updateSessionUI(isMonitoring = true)
+                                        updateSessionUI()
 
                                         // Responsive slide-in alert banner for Gemini verified diagnoses
                                         for (det in (status.detections ?: emptyList())) {
@@ -1070,30 +1072,122 @@ class MonitorFragment : Fragment() {
     // ─── AI Diagnostic Monitoring & Duration Tracking ───
 
     private fun setupCheckupSessionControls() {
-        val ctx = context
-        val isRunning = ctx != null && CheckupSessionManager.isSessionActive(ctx)
-        updateSessionUI(isMonitoring = isRunning || isStreamReceivingFrames)
+        binding.btnScanMonitoring.setOnClickListener {
+            val ctx = context ?: return@setOnClickListener
+            it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            if (CheckupSessionManager.isSessionActive(ctx)) {
+                finishAndStoreMonitoringSession(ctx)
+            } else {
+                showBatchChoiceDialog(ctx)
+            }
+        }
+        updateSessionUI()
+    }
+
+    private fun showBatchChoiceDialog(ctx: Context) {
+        val activeBatches = CheckupSessionManager.getActiveBatches(ctx)
+        if (activeBatches.isEmpty()) {
+            val (batchId, batchName) = CheckupSessionManager.createNewBatch(ctx)
+            showDurationPickerDialog(ctx, batchId, batchName, dayNumber = 1)
+            return
+        }
+
+        val options = mutableListOf("Start New Batch (Day 1)")
+        for (batch in activeBatches) {
+            val nextDay = batch.latestDayNumber + 1
+            options.add("Continue ${batch.batchName} • Day $nextDay (Prev: Day ${batch.latestDayNumber} - ${batch.latestVerdict})")
+        }
+
+        MaterialAlertDialogBuilder(ctx)
+            .setTitle("Scan Monitoring")
+            .setItems(options.toTypedArray()) { _, which ->
+                if (which == 0) {
+                    val (batchId, batchName) = CheckupSessionManager.createNewBatch(ctx)
+                    showDurationPickerDialog(ctx, batchId, batchName, dayNumber = 1)
+                } else {
+                    val chosen = activeBatches[which - 1]
+                    val nextDay = CheckupSessionManager.getNextDayForBatch(ctx, chosen.batchId)
+                    showDurationPickerDialog(ctx, chosen.batchId, chosen.batchName, dayNumber = nextDay)
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showDurationPickerDialog(
+        ctx: Context,
+        batchId: String,
+        batchName: String,
+        dayNumber: Int
+    ) {
+        val hourOptions = arrayOf(
+            "1 Hour",
+            "2 Hours",
+            "3 Hours",
+            "4 Hours (Recommended)",
+            "5 Hours",
+            "6 Hours",
+            "7 Hours"
+        )
+        var selectedIndex = 3 // Default 4 hours
+
+        MaterialAlertDialogBuilder(ctx)
+            .setTitle("$batchName • Day $dayNumber")
+            .setSingleChoiceItems(hourOptions, selectedIndex) { _, which ->
+                selectedIndex = which
+            }
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Start Scanning") { _, _ ->
+                val hours = selectedIndex + 1
+                val barnZone = FarmZoneManager.getActiveZone(ctx)
+                CheckupSessionManager.startSession(
+                    context = ctx,
+                    durationMinutes = hours * 60,
+                    barnZone = barnZone,
+                    batchId = batchId,
+                    batchName = batchName,
+                    dayNumber = dayNumber
+                )
+                updateSessionUI(isMonitoring = true)
+                Toast.makeText(
+                    ctx,
+                    "Started $batchName Day $dayNumber ($hours hr baseline scan)",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            .show()
     }
 
     private fun updateSessionUI(isMonitoring: Boolean = context?.let { CheckupSessionManager.isSessionActive(it) } ?: false) {
         val ctx = context ?: return
         if (_binding == null) return
 
-        val active = isMonitoring || CheckupSessionManager.isSessionActive(ctx)
+        val active = isMonitoring && CheckupSessionManager.isSessionActive(ctx)
         if (active) {
-            binding.tvSessionTitle.text = "Diagnostic Scan Active"
-            binding.tvSessionSubtitle.text = "Continuous 24/7 flock behavior & anomaly analysis"
+            val batchName = CheckupSessionManager.getActiveBatchName(ctx).ifBlank { "Active Batch" }
+            val dayNum = CheckupSessionManager.getActiveDayNumber(ctx)
+            val targetHours = (CheckupSessionManager.getDurationMinutes(ctx) / 60).coerceIn(1, 7)
+
+            binding.tvSessionTitle.text = "Scan Monitoring Active"
+            binding.tvSessionSubtitle.text = "Recording Day $dayNum baseline & video ($targetHours hr target)"
             binding.viewSessionDot.backgroundTintList = ContextCompat.getColorStateList(ctx, R.color.accent_green)
             binding.layoutActiveSessionBanner.visibility = View.VISIBLE
-            binding.tvSessionTimerLabel.text = "Monitoring duration:"
+            binding.tvSessionTimerLabel.text = "Elapsed / Target (${targetHours}h):"
+            binding.tvSessionBatchBadge.visibility = View.VISIBLE
+            binding.tvSessionBatchBadge.text = "$batchName • Day $dayNum"
+            binding.btnScanMonitoring.text = "Stop Scanning"
+            binding.btnScanMonitoring.backgroundTintList = ContextCompat.getColorStateList(ctx, R.color.critical)
             startSessionTicker()
         } else {
-            binding.tvSessionTitle.text = "Ai Anomaly Checkup"
-            binding.tvSessionSubtitle.text = "Start AI server to begin continuous diagnostic monitoring"
+            binding.tvSessionTitle.text = "AI Health Checkup"
+            binding.tvSessionSubtitle.text = "Record 1–7 hr daily baseline & behavior verdict"
             binding.viewSessionDot.backgroundTintList = ContextCompat.getColorStateList(ctx, R.color.text_muted)
             binding.layoutActiveSessionBanner.visibility = View.VISIBLE
             binding.tvSessionTimerLabel.text = "Monitoring duration:"
             binding.tvSessionCountdown.text = "--:--"
+            binding.tvSessionBatchBadge.visibility = View.GONE
+            binding.btnScanMonitoring.text = "Scan Monitoring"
+            binding.btnScanMonitoring.backgroundTintList = ContextCompat.getColorStateList(ctx, R.color.primary)
             stopSessionTicker()
         }
     }
@@ -1105,15 +1199,22 @@ class MonitorFragment : Fragment() {
                 val ctx = context ?: break
                 if (_binding != null && CheckupSessionManager.isSessionActive(ctx)) {
                     val elapsedSec = CheckupSessionManager.getElapsedSeconds(ctx).coerceAtLeast(0L)
-                    val m = elapsedSec / 60
+                    val remainingSec = CheckupSessionManager.getRemainingSeconds(ctx)
+                    val h = elapsedSec / 3600
+                    val m = (elapsedSec % 3600) / 60
                     val s = elapsedSec % 60
-                    if (elapsedSec < 3600) {
-                        binding.tvSessionCountdown.text = String.format(Locale.getDefault(), "%02d:%02d", m, s)
+                    binding.tvSessionCountdown.text = if (h > 0) {
+                        String.format(Locale.getDefault(), "%02d:%02d:%02d", h, m, s)
                     } else {
-                        val h = elapsedSec / 3600
-                        val remM = (elapsedSec % 3600) / 60
-                        binding.tvSessionCountdown.text = String.format(Locale.getDefault(), "%02d:%02d:%02d", h, remM, s)
+                        String.format(Locale.getDefault(), "%02d:%02d", m, s)
                     }
+                    if (remainingSec == 0L) {
+                        finishAndStoreMonitoringSession(ctx)
+                        break
+                    }
+                } else {
+                    updateSessionUI(isMonitoring = false)
+                    break
                 }
                 delay(1000)
             }
@@ -1155,7 +1256,23 @@ class MonitorFragment : Fragment() {
             chickenDetails = details
         ) { session ->
             activity?.runOnUiThread {
-                Toast.makeText(ctx, "Monitoring session #${session.sessionNumber} saved to History", Toast.LENGTH_SHORT).show()
+                if (!isAdded) return@runOnUiThread
+                val baseline = session.dayBaseline
+                val baselineText = if (baseline != null && baseline.sampleCount > 0) {
+                    "Walk ${baseline.walkPct}% • Peck ${baseline.peckPct}% • Rest ${baseline.restPct}% • Stand ${baseline.standPct}%"
+                } else {
+                    "Health Index: ${session.healthIndex}"
+                }
+                val videoNote = if (session.videoPath.isNotBlank()) {
+                    "\n\nVideo saved: ${session.videoPath}"
+                } else {
+                    ""
+                }
+                MaterialAlertDialogBuilder(ctx)
+                    .setTitle("${session.sessionNumber} Saved")
+                    .setMessage("Day Verdict: ${session.effectiveDayVerdict}\nBaseline: $baselineText$videoNote")
+                    .setPositiveButton("OK", null)
+                    .show()
             }
         }
 

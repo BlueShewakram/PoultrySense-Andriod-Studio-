@@ -22,6 +22,9 @@ import socket
 import queue
 import base64
 import logging
+import re
+import shutil
+import subprocess
 
 # Silence per-frame HTTP GET /frame.jpg access logs to prevent console I/O blocking
 logging.getLogger('werkzeug').setLevel(logging.ERROR)
@@ -377,6 +380,125 @@ def _dispatch_sms(sms_body, enforce_cooldown=True):
         return False
 
 
+# ─── Session Video Recorder & Multi-Day Batch State ──────────────────────────
+RECORDINGS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "recordings")
+os.makedirs(RECORDINGS_DIR, exist_ok=True)
+CRITICAL_IMMOBILE_SEC = float(os.environ.get("POULTRYSENSE_CRITICAL_IMMOBILE_SEC", "90.0"))
+
+
+class _SessionVideoRecorder:
+    """Non-blocking background MP4 recorder for daily monitoring sessions."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._queue = None
+        self._thread = None
+        self._stop_event = threading.Event()
+        self._file_path = ""
+        self._rel_path = ""
+        self._writer = None
+        self._fps = 10.0
+        self._last_write_ts = 0.0
+
+    def start(self, batch_id, day_number):
+        self.stop()
+        safe_batch = re.sub(r"[^a-zA-Z0-9_-]", "_", str(batch_id or "batch_default"))
+        batch_dir = os.path.join(RECORDINGS_DIR, safe_batch)
+        os.makedirs(batch_dir, exist_ok=True)
+        ts_str = time.strftime("%Y%m%d_%H%M%S")
+        filename = f"day_{int(day_number or 1)}_{ts_str}.mp4"
+        full_path = os.path.join(batch_dir, filename)
+        rel_path = f"{safe_batch}/{filename}"
+
+        with self._lock:
+            self._file_path = full_path
+            self._rel_path = rel_path
+            self._stop_event.clear()
+            self._queue = queue.Queue(maxsize=45)
+            self._last_write_ts = 0.0
+            self._thread = threading.Thread(target=self._worker, daemon=True)
+            self._thread.start()
+        print(f"[RECORDING] Started local session video: {rel_path}")
+        return rel_path
+
+    def enqueue(self, frame):
+        q = self._queue
+        if q is None or self._stop_event.is_set() or frame is None:
+            return
+        now = time.time()
+        # Cap recording at ~10 FPS to keep 4-7 hour files manageable on disk
+        if now - self._last_write_ts < (1.0 / self._fps):
+            return
+        self._last_write_ts = now
+        try:
+            q.put_nowait(frame.copy())
+        except queue.Full:
+            pass
+
+    def _worker(self):
+        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+        while not self._stop_event.is_set() or (self._queue is not None and not self._queue.empty()):
+            try:
+                frame = self._queue.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            try:
+                if self._writer is None:
+                    h, w = frame.shape[:2]
+                    self._writer = cv2.VideoWriter(self._file_path, fourcc, self._fps, (w, h))
+                if self._writer is not None and self._writer.isOpened():
+                    self._writer.write(frame)
+            except Exception as e:
+                print(f"[RECORDING] Write error: {e}")
+        if self._writer is not None:
+            try:
+                self._writer.release()
+            except Exception:
+                pass
+            self._writer = None
+
+    def stop(self):
+        with self._lock:
+            self._stop_event.set()
+            t = self._thread
+            rel = self._rel_path
+            full = self._file_path
+            self._thread = None
+        if t is not None and t.is_alive():
+            t.join(timeout=3.0)
+        with self._lock:
+            self._queue = None
+        if rel:
+            print(f"[RECORDING] Saved session video: {rel}")
+        return full, rel
+
+
+_session_recorder = _SessionVideoRecorder()
+_critical_immobile_alerted = set()  # per-bird deduplication within a scan
+
+
+def _upload_video_to_firebase_storage(local_path, rel_path):
+    """Best-effort upload to Firebase Storage if POULTRYSENSE_FIREBASE_BUCKET is configured."""
+    bucket = os.environ.get("POULTRYSENSE_FIREBASE_BUCKET", "").strip()
+    if not bucket or requests is None or not local_path or not os.path.exists(local_path):
+        return ""
+    try:
+        encoded = requests.utils.quote(f"recordings/{rel_path}", safe="")
+        url = f"https://firebasestorage.googleapis.com/v0/b/{bucket}/o?uploadType=media&name={encoded}"
+        with open(local_path, "rb") as f:
+            resp = requests.post(url, headers={"Content-Type": "video/mp4"}, data=f, timeout=60)
+        if resp.status_code in (200, 201):
+            token = resp.json().get("downloadTokens", "")
+            dl_url = f"https://firebasestorage.googleapis.com/v0/b/{bucket}/o/{encoded}?alt=media"
+            if token:
+                dl_url += f"&token={token}"
+            print(f"[Firebase Storage] Uploaded session video: {dl_url}")
+            return dl_url
+    except Exception as e:
+        print(f"[Firebase Storage] Upload skipped/failed: {e}")
+    return ""
+
+
 # ─── Scan session summary ────────────────────────────────────────────────────
 # One SMS per completed scan. Per-bird messages are no longer sent mid-scan; the
 # farmer gets a single tally when the app reports the scan finished.
@@ -384,10 +506,18 @@ _scan_lock = threading.Lock()
 _scan_state = {
     "active": False,
     "started_at": 0.0,
+    "batch_id": "",
+    "day_number": 1,
+    "duration_hours": 4,
     "seen_ids": set(),
     "warning_ids": set(),
     "alert_ids": set(),
+    "critical_immobile_ids": set(),
     "chickens": {},  # {track_id: {chicken_id, anomaly_score, anomaly_tier, behavior, gemini_summary}}
+    "behavior_counts": Counter(),
+    "motion_sum": 0.0,
+    "sample_count": 0,
+    "video_rel_path": "",
 }
 
 # Observation clock for the current scan. Kept separate from track_first_seen so
@@ -401,15 +531,29 @@ def get_observed_seconds(display_id, curr_time):
     return max(0.0, curr_time - max(first_seen, _scan_observation_epoch))
 
 
-def scan_start():
-    """Begin a scan window. Clears the previous tally, bird evidence, and resets active_alerts in DB."""
+def scan_start(batch_id="", day_number=1, duration_hours=4):
+    """Begin a scan window. Clears the previous tally, bird evidence, starts local video recording, and resets active_alerts in DB."""
+    eff_batch = str(batch_id or f"batch_{int(time.time())}").strip()
+    eff_day = int(day_number or 1)
+    eff_hours = int(duration_hours or 4)
+    rel_path = _session_recorder.start(eff_batch, eff_day)
+
     with _scan_lock:
         _scan_state["active"] = True
         _scan_state["started_at"] = time.time()
+        _scan_state["batch_id"] = eff_batch
+        _scan_state["day_number"] = eff_day
+        _scan_state["duration_hours"] = eff_hours
         _scan_state["seen_ids"] = set()
         _scan_state["warning_ids"] = set()
         _scan_state["alert_ids"] = set()
+        _scan_state["critical_immobile_ids"] = set()
         _scan_state["chickens"] = {}
+        _scan_state["behavior_counts"] = Counter()
+        _scan_state["motion_sum"] = 0.0
+        _scan_state["sample_count"] = 0
+        _scan_state["video_rel_path"] = rel_path
+    _critical_immobile_alerted.clear()
 
     # Fresh evidence for the new scan, but keep each chicken's display ID so
     # #3 stays #3. Completed scans in scan_history are never touched.
@@ -436,7 +580,7 @@ def scan_start():
 
 
 def scan_record(det):
-    """Track unique birds seen, and maintain cumulative details for each bird during this scan."""
+    """Track unique birds seen, and maintain cumulative details & day baseline metrics during this scan."""
     with _scan_lock:
         if not _scan_state["active"]:
             return
@@ -444,10 +588,16 @@ def scan_record(det):
         tier = det.get("anomaly_tier", "Normal")
         curr_score = det.get("anomaly_score", 0)
         curr_summary = det.get("gemini_summary", "")
-        curr_behavior = det.get("behavior", "")
+        curr_behavior = (det.get("behavior", "") or "stand").lower()
         gemini_verified = det.get("gemini_verified", False)
+        curr_motion = float(det.get("motion", 0.0) or 0.0)
 
         _scan_state["seen_ids"].add(track_id)
+        _scan_state["behavior_counts"][curr_behavior] += 1
+        _scan_state["motion_sum"] += curr_motion
+        _scan_state["sample_count"] += 1
+        if det.get("critical_immobility"):
+            _scan_state["critical_immobile_ids"].add(track_id)
 
         # Gemini is the definitive authority: if Gemini verified Normal, clear from warnings/alerts
         if gemini_verified and tier == "Normal":
@@ -519,20 +669,34 @@ def send_scan_summary_sms(barn_name, total, warnings, alerts, duration_sec=0.0):
 
 
 def scan_stop(barn_name=""):
-    """End the scan window, send one summary SMS, and return the tally with per-chicken details."""
+    """End the scan window, finalize video & day baseline, send one summary SMS, and return the tally."""
+    full_vid_path, rel_vid_path = _session_recorder.stop()
+
     with _scan_lock:
         was_active = _scan_state["active"]
         total = len(_scan_state["seen_ids"])
         warnings = len(_scan_state["warning_ids"])
         alerts = len(_scan_state["alert_ids"])
+        critical_immobile_count = len(_scan_state["critical_immobile_ids"])
         started = _scan_state["started_at"]
+        batch_id = _scan_state.get("batch_id", "")
+        day_number = _scan_state.get("day_number", 1)
+        duration_hours = _scan_state.get("duration_hours", 4)
+        behavior_counts = Counter(_scan_state["behavior_counts"])
+        motion_sum = _scan_state["motion_sum"]
+        sample_count = _scan_state["sample_count"]
         chickens_copy = list(_scan_state["chickens"].values())
         _scan_state["active"] = False
         _scan_state["started_at"] = 0.0
         _scan_state["seen_ids"] = set()
         _scan_state["warning_ids"] = set()
         _scan_state["alert_ids"] = set()
+        _scan_state["critical_immobile_ids"] = set()
         _scan_state["chickens"] = {}
+        _scan_state["behavior_counts"] = Counter()
+        _scan_state["motion_sum"] = 0.0
+        _scan_state["sample_count"] = 0
+        _scan_state["video_rel_path"] = ""
 
     if not was_active:
         # No /scan/start was seen (older app build) — fall back to the live frame.
@@ -553,6 +717,41 @@ def scan_stop(barn_name=""):
 
     duration = max(0.0, time.time() - started) if started else 0.0
 
+    # Compute Day Baseline percentages & Day Verdict
+    total_samples = max(1, sample_count)
+    walk_pct = round((behavior_counts.get("walk", 0) / total_samples) * 100.0, 1)
+    peck_pct = round((behavior_counts.get("peck", 0) / total_samples) * 100.0, 1)
+    rest_pct = round(((behavior_counts.get("rest", 0) + behavior_counts.get("sleep", 0)) / total_samples) * 100.0, 1)
+    stand_pct = round((behavior_counts.get("stand", 0) / total_samples) * 100.0, 1)
+    recumbent_pct = round((behavior_counts.get("recumbent", 0) / total_samples) * 100.0, 1)
+    avg_motion = round(motion_sum / total_samples, 2) if sample_count > 0 else 0.0
+    dominant_behavior = behavior_counts.most_common(1)[0][0] if behavior_counts else "stand"
+
+    if critical_immobile_count > 0 or alerts > 0:
+        day_verdict = "Critical Alert" if critical_immobile_count > 0 else "Action Needed"
+    elif warnings > 0:
+        day_verdict = "Monitor Closely"
+    elif total > 0:
+        day_verdict = "Healthy"
+    else:
+        day_verdict = "No Birds Detected"
+
+    day_baseline = {
+        "walk_pct": walk_pct,
+        "peck_pct": peck_pct,
+        "rest_pct": rest_pct,
+        "stand_pct": stand_pct,
+        "recumbent_pct": recumbent_pct,
+        "avg_motion": avg_motion,
+        "dominant_behavior": dominant_behavior,
+        "day_verdict": day_verdict,
+        "sample_count": sample_count,
+    }
+
+    # Upload video to Firebase Storage if configured (optional), otherwise keep local URL
+    firebase_vid_url = _upload_video_to_firebase_storage(full_vid_path, rel_vid_path) if rel_vid_path else ""
+    local_vid_route = f"/recordings/{rel_vid_path}" if rel_vid_path else ""
+
     # Dispatch summary SMS in a background thread so the HTTP /scan/stop response is instantaneous
     def _async_sms():
         try:
@@ -571,11 +770,18 @@ def scan_stop(barn_name=""):
         "healthy": healthy_count,
         "illCount": ill_count,
         "duration_sec": round(duration, 1),
+        "batch_id": batch_id,
+        "day_number": day_number,
+        "duration_hours": duration_hours,
+        "day_verdict": day_verdict,
+        "day_baseline": day_baseline,
+        "video_path": rel_vid_path,
+        "video_url": firebase_vid_url or local_vid_route,
         "sms_sent": True,
         "chicken_details": chickens_copy
     }
-    print(f"[SCAN] Complete — {total} birds, {warnings} warnings, {alerts} alerts, "
-          f"{len(chickens_copy)} detailed bird records")
+    print(f"[SCAN] Day {day_number} Complete ({day_verdict}) — {total} birds, {warnings} warnings, {alerts} alerts, "
+          f"video={rel_vid_path or 'none'}")
     return summary
 
 
@@ -3597,9 +3803,40 @@ def detections():
 
 @flask_app.route('/scan/start', methods=['POST'])
 def scan_start_route():
-    """App signals that a diagnostic scan has begun."""
-    scan_start()
-    return jsonify({"status": "success", "scan_active": True}), 200
+    """App signals that a diagnostic scan has begun (with optional batch/day/duration)."""
+    data = {}
+    try:
+        data = request.get_json(force=True, silent=True) or {}
+    except Exception:
+        pass
+    batch_id = str(data.get("batch_id") or "").strip()
+    day_number = int(data.get("day_number") or 1)
+    duration_hours = int(data.get("duration_hours") or 4)
+    scan_start(batch_id=batch_id, day_number=day_number, duration_hours=duration_hours)
+    return jsonify({
+        "status": "success",
+        "scan_active": True,
+        "batch_id": _scan_state.get("batch_id", ""),
+        "day_number": day_number,
+        "video_path": _scan_state.get("video_rel_path", "")
+    }), 200
+
+
+@flask_app.route('/recordings/<path:filename>')
+def serve_recording(filename):
+    """Serve locally recorded daily monitoring MP4 videos."""
+    from flask import send_from_directory
+    return send_from_directory(RECORDINGS_DIR, filename)
+
+
+@flask_app.route('/api/remote_info')
+def api_remote_info():
+    """Return local LAN URL and remote public tunnel URL (if active)."""
+    local_ip = get_local_ip()
+    return jsonify({
+        "local_url": f"http://{local_ip}:5000",
+        "public_url": _remote_public_url or ""
+    })
 
 
 @flask_app.route('/scan/stop', methods=['POST'])
@@ -5436,6 +5673,26 @@ def camera_loop():
             else:
                 _vx, _vy = track_velocities.get(display_id, (0.0, 0.0))
 
+            # Immediate critical immobility / unable-to-walk / mortality check
+            gemini_lower = (gemini_summary or "").lower()
+            gemini_critical_keywords = any(
+                kw in gemini_lower
+                for kw in ("unable to walk", "cannot walk", "paralyz", "dead", "moribund", "immobile", "collapse")
+            )
+            is_critically_immobile = (
+                (stationary_sec >= CRITICAL_IMMOBILE_SEC and motion < 0.25 and (behavior_label == "recumbent" or unhealthy_prob >= 0.70))
+                or (gemini_verified and anomaly_tier == "High Concern" and gemini_critical_keywords)
+            )
+            if is_critically_immobile:
+                anomaly_tier = "High Concern"
+                anomaly_score = max(anomaly_score, 95)
+                health_label = "Critical Alert"
+                if not gemini_summary:
+                    gemini_summary = (
+                        f"CRITICAL: Chicken #{display_id} immobile/unable to walk for "
+                        f"{int(stationary_sec)}s (motion {motion:.2f}). Immediate inspection required!"
+                    )
+
             detection_list.append({
                 "track_id": display_id,
                 "class": "chicken",
@@ -5447,10 +5704,11 @@ def camera_loop():
                 "health_detail": health_detail,
                 "anomaly_score": anomaly_score,
                 "anomaly_tier": anomaly_tier,
-                "severity": gemini_severity if gemini_verified else ("Low" if anomaly_tier == "Normal" else ("Medium" if anomaly_tier == "Monitor" else ("High" if anomaly_tier == "Suspicious" else "Critical"))),
+                "severity": "Critical" if is_critically_immobile else (gemini_severity if gemini_verified else ("Low" if anomaly_tier == "Normal" else ("Medium" if anomaly_tier == "Monitor" else ("High" if anomaly_tier == "Suspicious" else "Critical")))),
                 "gemini_summary": gemini_summary,
                 "gemini_verified": gemini_verified,
-                "reason": behavior_label.upper() if anomaly_tier == "Normal" else anomaly_tier,
+                "critical_immobility": is_critically_immobile,
+                "reason": "IMMOBILE / UNABLE TO WALK" if is_critically_immobile else (behavior_label.upper() if anomaly_tier == "Normal" else anomaly_tier),
 
                 "isolated": is_isolated,
                 "motion": round(motion, 1),
@@ -5464,6 +5722,35 @@ def camera_loop():
         # Tally flagged birds and maintain cumulative details for the scan session.
         for det in detection_list:
             scan_record(det)
+            cid = det["track_id"]
+            if det.get("critical_immobility") and cid not in _critical_immobile_alerted:
+                _critical_immobile_alerted.add(cid)
+                tag_info = get_poultry_tag_info(cid)
+                crit_payload = {
+                    "chicken_id": cid,
+                    "tag_number": tag_info["tag_number"],
+                    "tag_color": tag_info["tag_color"],
+                    "tag_color_hex": tag_info["tag_color_hex"],
+                    "tag_label": tag_info["tag_label"],
+                    "status": f"CRITICAL IMMOBILE • {tag_info['tag_label']}",
+                    "severity": "Critical",
+                    "tier": "High Concern",
+                    "anomaly_tier": "High Concern",
+                    "critical_immobility": True,
+                    "reason": det.get("gemini_summary") or "Chicken unable to walk or immobile",
+                    "gemini_summary": det.get("gemini_summary", ""),
+                    "anomaly_score": det.get("anomaly_score", 95),
+                    "behavior": det.get("behavior", ""),
+                    "timestamp_epoch": time.time(),
+                    "timestamp": time.strftime("%Y-%m-%d %H:%M:%S")
+                }
+                threading.Thread(target=sync_verdict_to_firebase, args=(crit_payload,), daemon=True).start()
+                threading.Thread(
+                    target=_dispatch_sms,
+                    args=(f"[PoultrySense CRITICAL ALERT]\nChicken #{cid} ({tag_info['tag_label']}) appears immobile / unable to walk!\n{crit_payload['reason']}", False),
+                    daemon=True
+                ).start()
+                print(f"[CRITICAL IMMOBILE] Immediate alert dispatched for Chicken #{cid}!")
             # Live Alert sync (RRL Gated): Only sync confirmed anomalies to Firebase once the chicken
             # has passed the baseline observation calibration window (OBSERVATION_WINDOW = 15s)
             # and is verified or sustained, preventing transient first-frame alerts.
@@ -5500,6 +5787,10 @@ def camera_loop():
                 print("[AI Vision] Scene empty for 6.0s — clearing stale tracks.")
                 reset_all_tracking_state()
 
+
+        # Record daily monitoring session video locally when a scan is active
+        if _scan_state.get("active"):
+            _session_recorder.enqueue(frame)
 
         # Encode only the annotated frame. The clean preview is encoded by the
         # stream publisher at camera FPS, so detection no longer pays for two
