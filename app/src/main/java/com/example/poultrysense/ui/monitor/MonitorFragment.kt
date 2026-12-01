@@ -753,8 +753,9 @@ class MonitorFragment : Fragment() {
                                     val healthIndex = status.healthIndex
 
 
+                                    val currentCtx = context ?: return@withContext
                                     val activeZoneHasCamera =
-                                        FarmZoneManager.getActiveZone(requireContext()).hasCamera
+                                        FarmZoneManager.getActiveZone(currentCtx).hasCamera
                                     updateStatusBadge(
                                         activeZoneHasCamera && isConnected && status.paused != true,
                                         when {
@@ -765,9 +766,8 @@ class MonitorFragment : Fragment() {
                                         }
                                     )
 
-                                    val currentCtx = context
                                     if (status.paused == true) {
-                                        if (currentCtx != null && CheckupSessionManager.isSessionActive(currentCtx)) {
+                                        if (CheckupSessionManager.isSessionActive(currentCtx)) {
                                             finishAndStoreMonitoringSession(currentCtx)
                                         } else {
                                             updateSessionUI(isMonitoring = false)
@@ -848,7 +848,7 @@ class MonitorFragment : Fragment() {
                                                 timeAgo = "Live Feed",
                                                 timestamp = alertItem.timestamp?.takeIf { it.isNotEmpty() } ?: "Live Stream",
                                                 chickenId = cId.toString(),
-                                                location = FarmZoneManager.getActiveZone(requireContext()).fullDisplayName,
+                                                location = FarmZoneManager.getActiveZone(currentCtx).fullDisplayName,
                                                 tagColorName = tag.colorName,
                                                 tagColorHex = tag.colorHex,
                                                 tagNumber = tag.tagNumber
@@ -916,7 +916,8 @@ class MonitorFragment : Fragment() {
 
     private fun setActiveCameraLabel(live: Boolean) {
         if (_binding == null) return
-        val zone = FarmZoneManager.getActiveZone(requireContext())
+        val safeCtx = context ?: return
+        val zone = FarmZoneManager.getActiveZone(safeCtx)
         binding.tvActiveCameraLabel.text = when {
             !zone.hasCamera -> "No camera assigned"
             live -> "${zone.cameraName} • Live"
@@ -1082,7 +1083,8 @@ class MonitorFragment : Fragment() {
                 liveHumidity = if (fresh) hum else null
                 activity?.runOnUiThread {
                     if (_binding == null || !isAdded) return@runOnUiThread
-                    val zone = FarmZoneManager.getActiveZone(requireContext())
+                    val safeCtx = context ?: return@runOnUiThread
+                    val zone = FarmZoneManager.getActiveZone(safeCtx)
                     if (zone.hasSensor) {
                         binding.tvZoneClimateVal.text = climateText()
                     }
@@ -1172,8 +1174,9 @@ class MonitorFragment : Fragment() {
     }
 
     private fun showScanSetupBottomSheet(ctx: Context, preselectedBatchId: String? = null) {
+        val density = ctx.resources.displayMetrics.density
         val dialog = BottomSheetDialog(ctx)
-        val sheet = DialogScanMonitoringSetupBinding.inflate(layoutInflater)
+        val sheet = DialogScanMonitoringSetupBinding.inflate(LayoutInflater.from(ctx))
         dialog.setContentView(sheet.root)
 
         val activeBatches = CheckupSessionManager.getActiveBatches(ctx)
@@ -1204,12 +1207,12 @@ class MonitorFragment : Fragment() {
             if (isNewBatch) {
                 sheet.cardNewBatch.setCardBackgroundColor(bgGreen)
                 sheet.cardNewBatch.strokeColor = primaryColor
-                sheet.cardNewBatch.strokeWidth = (1.8f * resources.displayMetrics.density).toInt()
+                sheet.cardNewBatch.strokeWidth = (1.8f * density).toInt()
                 sheet.tvNewBatchTitle.setTextColor(primaryColor)
 
                 sheet.cardContinueBatch.setCardBackgroundColor(bgMuted)
                 sheet.cardContinueBatch.strokeColor = strokeMuted
-                sheet.cardContinueBatch.strokeWidth = (1.2f * resources.displayMetrics.density).toInt()
+                sheet.cardContinueBatch.strokeWidth = (1.2f * density).toInt()
                 sheet.tvContinueBatchTitle.setTextColor(textPrimary)
 
                 sheet.tilBatchName.visibility = View.VISIBLE
@@ -1218,12 +1221,12 @@ class MonitorFragment : Fragment() {
             } else {
                 sheet.cardContinueBatch.setCardBackgroundColor(bgGreen)
                 sheet.cardContinueBatch.strokeColor = primaryColor
-                sheet.cardContinueBatch.strokeWidth = (1.8f * resources.displayMetrics.density).toInt()
+                sheet.cardContinueBatch.strokeWidth = (1.8f * density).toInt()
                 sheet.tvContinueBatchTitle.setTextColor(primaryColor)
 
                 sheet.cardNewBatch.setCardBackgroundColor(bgMuted)
                 sheet.cardNewBatch.strokeColor = strokeMuted
-                sheet.cardNewBatch.strokeWidth = (1.2f * resources.displayMetrics.density).toInt()
+                sheet.cardNewBatch.strokeWidth = (1.2f * density).toInt()
                 sheet.tvNewBatchTitle.setTextColor(textPrimary)
 
                 sheet.tilBatchName.visibility = View.GONE
@@ -1280,19 +1283,19 @@ class MonitorFragment : Fragment() {
                     layoutParams = android.widget.LinearLayout.LayoutParams(
                         android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
                         android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { topMargin = (6 * resources.displayMetrics.density).toInt() }
-                    radius = 12f * resources.displayMetrics.density
+                    ).apply { topMargin = (6 * density).toInt() }
+                    radius = 12f * density
                     cardElevation = 0f
                     setCardBackgroundColor(if (b.batchId == selectedPrevBatch?.batchId) Color.parseColor("#F0FDF4") else Color.WHITE)
                     strokeColor = if (b.batchId == selectedPrevBatch?.batchId) ContextCompat.getColor(ctx, R.color.primary) else Color.parseColor("#E2E8F0")
-                    strokeWidth = (1.2f * resources.displayMetrics.density).toInt()
+                    strokeWidth = (1.2f * density).toInt()
                 }
                 val tv = android.widget.TextView(ctx).apply {
                     val nextD = CheckupSessionManager.getNextDayForBatch(ctx, b.batchId)
                     text = "${b.batchName} • Continue Day $nextD (Prev: Day ${b.latestDayNumber} • ${b.latestVerdict})"
                     textSize = 12.5f
                     setTextColor(Color.parseColor("#0F172A"))
-                    val pad = (12 * resources.displayMetrics.density).toInt()
+                    val pad = (12 * density).toInt()
                     setPadding(pad, pad, pad, pad)
                 }
                 card.addView(tv)
