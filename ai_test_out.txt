@@ -1,0 +1,28 @@
+[Gemini] ✓ Initialized multimodal diagnostic engine (gemini-3.6-flash).
+=================================================================
+   POULTRYSENSE AI - CHICKEN HEALTH & BEHAVIOR MONITORING SERVER   
+=================================================================
+[INFO] Initializing PoultrySense AI Engine...
+[AI ENGINE] Backend=directml device=cpu format=onnx
+[INFO] PoultrySense Auto-Discovery listening on UDP port 5005
+[INFO] ESP32 PC Shutdown Serial Listener active...
+[INFO] Loading Detection Model from: C:\Users\Blue Shewakram\StudioProjects\Final Redef\poultrysense_ai\models\PoultrySense_ChickenDet_v5_26n.onnx
+[INFO] YOLO Detection Model loaded successfully!
+[INFO] STRICT CHICKEN FILTER: Tracking only class IDs [0] -> ['0']
+[INFO] Human & Hand Veto Filter active (yolo26n.onnx)
+=================================================================
+[AI TOGGLE] Server starting in PAUSED mode (configured in Firebase).
+  POULTRYSENSE AI VISION HUB RUNNING
+  Edge PC Local LAN IP: 192.168.254.121
+  Remote Endpoint:      100.85.139.127
+  Live Stream Web URL:  http://192.168.254.121:5000
+  Android App Connect:  Connect to 192.168.254.121 (or tap Auto-Scan)
+=================================================================
+ * Serving Flask app 'poultrysense_ai'
+ * Debug mode: off
+[WARN] MediaPipe face veto unavailable: module 'mediapipe' has no attribute 'solutions'
+Loading C:\Users\Blue Shewakram\StudioProjects\Final Redef\poultrysense_ai\models\PoultrySense_ChickenDet_v5_26n.onnx for ONNX Runtime inference...
+[31m[1mrequirements:[0m ULTRALYTICS_SKIP_REQUIREMENTS_CHECKS detected, skipping requirements check.
+[31m[1mrequirements:[0m ULTRALYTICS_SKIP_REQUIREMENTS_CHECKS detected, skipping requirements check.
+[31m[1mrequirements:[0m ULTRALYTICS_SKIP_REQUIREMENTS_CHECKS detected, skipping requirements check.
+Using ONNX Runtime 1.24.4 with CPUExecutionProvider

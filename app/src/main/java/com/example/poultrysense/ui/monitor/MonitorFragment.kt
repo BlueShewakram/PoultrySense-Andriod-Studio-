@@ -1554,15 +1554,20 @@ class MonitorFragment : Fragment() {
                 val summarySheet = DialogConfirmActionBinding.inflate(layoutInflater)
                 summaryDialog.setContentView(summarySheet.root)
 
+                val reasonLine = if (baseline != null && baseline.verdictReason.isNotBlank()) {
+                    "\nReason: ${baseline.verdictReason}"
+                } else {
+                    ""
+                }
                 summarySheet.tvConfirmTitle.text = "${session.sessionNumber} Saved"
                 summarySheet.tvConfirmSubtitle.text = "Day Verdict: ${session.effectiveDayVerdict}"
                 val videoLine = if (session.videoPath.isNotBlank()) {
-                    "\nVideo: Saved (${session.videoPath})"
+                    "\nVideo: Saved on PC (${session.videoPath})"
                 } else {
                     "\nVideo: Not recorded (camera was offline)"
                 }
                 summarySheet.tvConfirmMessage.text =
-                    "Baseline: $baselineText\n" +
+                    "Baseline: $baselineText$reasonLine\n" +
                         "Birds Scanned: ${session.totalFlock} (${session.healthyCount} normal, ${session.illCount} flagged)$videoLine"
                 summarySheet.cardConfirmWarning.visibility = View.GONE
                 summarySheet.btnConfirmNegative.text = "Close"

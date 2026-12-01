@@ -205,12 +205,27 @@ object CheckupSessionManager {
             .putInt(KEY_ACTIVE_DAY_NUMBER, effDay)
             .apply()
 
-        val startPayload = JSONObject()
+        val startPayloadObj = JSONObject()
             .put("batch_id", effBatchId)
             .put("day_number", effDay)
             .put("duration_hours", durationHours)
-            .toString()
-        notifyScanEvent(context, "/scan/start", startPayload)
+
+        val day1Baseline = getAllBatches(context)
+            .firstOrNull { it.batchId == effBatchId }
+            ?.days?.firstOrNull()?.dayBaseline
+        if (day1Baseline != null && day1Baseline.sampleCount > 0) {
+            startPayloadObj.put(
+                "prev_baseline",
+                JSONObject()
+                    .put("walk_pct", day1Baseline.walkPct)
+                    .put("peck_pct", day1Baseline.peckPct)
+                    .put("rest_pct", day1Baseline.restPct)
+                    .put("stand_pct", day1Baseline.standPct)
+                    .put("recumbent_pct", day1Baseline.recumbentPct)
+                    .put("avg_motion", day1Baseline.avgMotion)
+            )
+        }
+        notifyScanEvent(context, "/scan/start", startPayloadObj.toString())
     }
 
     fun stopSession(
@@ -307,6 +322,7 @@ object CheckupSessionManager {
                                             avgMotion = baseObj.optDouble("avg_motion", 0.0),
                                             dominantBehavior = baseObj.optString("dominant_behavior", "stand"),
                                             dayVerdict = baseObj.optString("day_verdict", effDayVerdict.ifBlank { "Healthy" }),
+                                            verdictReason = baseObj.optString("verdict_reason", ""),
                                             sampleCount = baseObj.optInt("sample_count", 0)
                                         )
                                     }

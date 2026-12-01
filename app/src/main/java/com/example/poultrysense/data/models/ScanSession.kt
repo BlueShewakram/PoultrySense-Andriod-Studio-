@@ -28,6 +28,7 @@ data class DayBaseline(
     val avgMotion: Double = 0.0,
     val dominantBehavior: String = "stand",
     val dayVerdict: String = "Healthy",
+    val verdictReason: String = "",
     val sampleCount: Int = 0
 )
 

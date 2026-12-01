@@ -537,6 +537,7 @@ _scan_state = {
     "motion_sum": 0.0,
     "sample_count": 0,
     "video_rel_path": "",
+    "prev_baseline": None,
 }
 
 # Observation clock for the current scan. Kept separate from track_first_seen so
@@ -550,7 +551,7 @@ def get_observed_seconds(display_id, curr_time):
     return max(0.0, curr_time - max(first_seen, _scan_observation_epoch))
 
 
-def scan_start(batch_id="", day_number=1, duration_hours=4):
+def scan_start(batch_id="", day_number=1, duration_hours=4, prev_baseline=None):
     """Begin a scan window. Clears the previous tally, bird evidence, starts local video recording, and resets active_alerts in DB."""
     eff_batch = str(batch_id or f"batch_{int(time.time())}").strip()
     eff_day = int(day_number or 1)
@@ -563,6 +564,7 @@ def scan_start(batch_id="", day_number=1, duration_hours=4):
         _scan_state["batch_id"] = eff_batch
         _scan_state["day_number"] = eff_day
         _scan_state["duration_hours"] = eff_hours
+        _scan_state["prev_baseline"] = prev_baseline if isinstance(prev_baseline, dict) else None
         _scan_state["seen_ids"] = set()
         _scan_state["warning_ids"] = set()
         _scan_state["alert_ids"] = set()
@@ -704,6 +706,7 @@ def scan_stop(barn_name=""):
         behavior_counts = Counter(_scan_state["behavior_counts"])
         motion_sum = _scan_state["motion_sum"]
         sample_count = _scan_state["sample_count"]
+        prev_baseline = _scan_state.get("prev_baseline")
         chickens_copy = list(_scan_state["chickens"].values())
         _scan_state["active"] = False
         _scan_state["started_at"] = 0.0
@@ -716,6 +719,7 @@ def scan_stop(barn_name=""):
         _scan_state["motion_sum"] = 0.0
         _scan_state["sample_count"] = 0
         _scan_state["video_rel_path"] = ""
+        _scan_state["prev_baseline"] = None
 
     if not was_active:
         # No /scan/start was seen (older app build) — fall back to the live frame.
@@ -746,14 +750,41 @@ def scan_stop(barn_name=""):
     avg_motion = round(motion_sum / total_samples, 2) if sample_count > 0 else 0.0
     dominant_behavior = behavior_counts.most_common(1)[0][0] if behavior_counts else "stand"
 
-    if critical_immobile_count > 0 or alerts > 0:
-        day_verdict = "Critical Alert" if critical_immobile_count > 0 else "Action Needed"
-    elif warnings > 0:
+    # Compare today's activity against Day 1 baseline when continuing a batch
+    active_today = round(walk_pct + peck_pct, 1)
+    verdict_reason = ""
+    activity_drop = 0.0
+    recumbent_rise = 0.0
+    if isinstance(prev_baseline, dict) and sample_count > 0:
+        prev_active = float(prev_baseline.get("walk_pct", 0.0)) + float(prev_baseline.get("peck_pct", 0.0))
+        prev_recumbent = float(prev_baseline.get("recumbent_pct", 0.0))
+        activity_drop = round(prev_active - active_today, 1)
+        recumbent_rise = round(recumbent_pct - prev_recumbent, 1)
+
+    if critical_immobile_count > 0:
+        day_verdict = "Critical Alert"
+        verdict_reason = f"{critical_immobile_count} bird(s) immobile / unable to walk — immediate check required"
+    elif alerts > 0 or (isinstance(prev_baseline, dict) and (activity_drop >= 20.0 or recumbent_rise >= 15.0)):
+        day_verdict = "Action Needed"
+        if alerts > 0:
+            verdict_reason = f"{alerts} high-concern bird(s) flagged during Day {day_number}"
+        else:
+            verdict_reason = f"Active movement dropped by {activity_drop}% vs Day 1 baseline"
+    elif warnings > 0 or (isinstance(prev_baseline, dict) and activity_drop >= 10.0):
         day_verdict = "Monitor Closely"
+        if warnings > 0:
+            verdict_reason = f"{warnings} warning bird(s) observed during Day {day_number}"
+        else:
+            verdict_reason = f"Mild activity dip (-{activity_drop}%) compared to Day 1 baseline"
     elif total > 0:
         day_verdict = "Healthy"
+        if isinstance(prev_baseline, dict):
+            verdict_reason = f"Consistent with Day 1 baseline (Active {active_today}%, dominant: {dominant_behavior})"
+        else:
+            verdict_reason = f"Normal flock activity (Walk {walk_pct}%, Peck {peck_pct}%, Rest {rest_pct}%)"
     else:
         day_verdict = "No Birds Detected"
+        verdict_reason = "No chickens were detected in camera view"
 
     day_baseline = {
         "walk_pct": walk_pct,
@@ -764,6 +795,7 @@ def scan_stop(barn_name=""):
         "avg_motion": avg_motion,
         "dominant_behavior": dominant_behavior,
         "day_verdict": day_verdict,
+        "verdict_reason": verdict_reason,
         "sample_count": sample_count,
     }
 
@@ -3920,14 +3952,17 @@ def scan_start_route():
     batch_id = ""
     day_number = 1
     duration_hours = 4
+    prev_baseline = None
     try:
         data = request.get_json(force=True, silent=True) or {}
         batch_id = str(data.get("batch_id") or "").strip()
         day_number = int(data.get("day_number") or 1)
         duration_hours = int(data.get("duration_hours") or 4)
+        if isinstance(data.get("prev_baseline"), dict):
+            prev_baseline = data.get("prev_baseline")
     except (TypeError, ValueError, Exception):
         pass
-    scan_start(batch_id=batch_id, day_number=day_number, duration_hours=duration_hours)
+    scan_start(batch_id=batch_id, day_number=day_number, duration_hours=duration_hours, prev_baseline=prev_baseline)
     return jsonify({
         "status": "success",
         "scan_active": True,

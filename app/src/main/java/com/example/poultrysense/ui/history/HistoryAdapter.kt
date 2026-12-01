@@ -100,7 +100,8 @@ class HistoryAdapter(
 
                 val b = day.dayBaseline
                 tvDayBaseline.text = if (b != null && b.sampleCount > 0) {
-                    "Baseline: Walk ${b.walkPct}% • Peck ${b.peckPct}% • Rest ${b.restPct}% • Stand ${b.standPct}%"
+                    val baseLine = "Baseline: Walk ${b.walkPct}% • Peck ${b.peckPct}% • Rest ${b.restPct}% • Stand ${b.standPct}%"
+                    if (b.verdictReason.isNotBlank()) "$baseLine\nVerdict: ${b.verdictReason}" else baseLine
                 } else {
                     "Baseline: Health Index ${day.healthIndex} (${day.healthyCount}/${day.totalFlock} normal)"
                 }
