@@ -69,29 +69,55 @@ object CheckupSessionManager {
         return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
 
-    private val scanHttpClient = OkHttpClient.Builder()
-        .connectTimeout(2500, TimeUnit.MILLISECONDS)
-        .readTimeout(2500, TimeUnit.MILLISECONDS)
-        .build()
+    private val scanHttpClient = AiServerClient.sharedClient
+
+    private fun dispatchFirebaseScanCommand(action: String, barnName: String = "") {
+        try {
+            val data = mutableMapOf<String, Any>(
+                "action" to action,
+                "timestamp" to System.currentTimeMillis()
+            )
+            if (barnName.isNotBlank()) {
+                data["barn_name"] = barnName
+            }
+            FirebaseConfig.database()
+                .getReference("system_control")
+                .child("commands")
+                .child(action)
+                .setValue(data)
+        } catch (_: Exception) {}
+    }
 
     /**
      * Fire-and-forget scan lifecycle ping. The server tallies flagged birds while
      * the scan runs and sends one summary SMS when it receives /scan/stop.
+     * Falls back to Firebase command queue if direct HTTP fails while remote.
      */
     private fun notifyScanEvent(context: Context, path: String, payload: String?) {
+        val action = if (path.contains("start")) "scan_start" else "scan_stop"
         try {
             val baseUrl = ServerPreferences.getBaseUrl(context)
-            if (baseUrl.isBlank()) return
+            if (baseUrl.isBlank()) {
+                dispatchFirebaseScanCommand(action)
+                return
+            }
             val body = (payload ?: "{}")
                 .toRequestBody("application/json; charset=utf-8".toMediaType())
-            val request = Request.Builder().url("$baseUrl$path").post(body).build()
+            val request = AiServerClient.newRequest(context, path) { post(body) }
             scanHttpClient.newCall(request).enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {}
+                override fun onFailure(call: Call, e: IOException) {
+                    dispatchFirebaseScanCommand(action)
+                }
+
                 override fun onResponse(call: Call, response: Response) {
+                    val ok = response.isSuccessful
                     response.close()
+                    if (!ok) dispatchFirebaseScanCommand(action)
                 }
             })
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+            dispatchFirebaseScanCommand(action)
+        }
     }
 
     // ─── Live Session State ───
@@ -220,9 +246,11 @@ object CheckupSessionManager {
 
             if (baseUrl.isNotBlank()) {
                 val body = payload.toRequestBody("application/json; charset=utf-8".toMediaType())
-                val request = Request.Builder().url("$baseUrl/scan/stop").post(body).build()
+                val request = AiServerClient.newRequest(context, "/scan/stop") { post(body) }
                 scanHttpClient.newCall(request).enqueue(object : Callback {
                     override fun onFailure(call: Call, e: IOException) {
+                        dispatchFirebaseScanCommand("scan_stop", barnName)
+                        // Fall back to app's local detections
                         val session = recordCompletedSession(
                             context = context,
                             totalFlock = totalFlock,

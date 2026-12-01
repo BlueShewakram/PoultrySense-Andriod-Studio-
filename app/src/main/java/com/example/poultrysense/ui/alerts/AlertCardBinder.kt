@@ -1,7 +1,9 @@
 package com.example.poultrysense.ui.alerts
 
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.util.Base64
 import android.view.View
 import androidx.core.content.ContextCompat
 import com.example.poultrysense.R
@@ -28,6 +30,26 @@ object AlertCardBinder {
             } else {
                 tvAlertTimestamp.visibility = View.VISIBLE
                 tvAlertTimestamp.text = alert.timestamp
+            }
+
+            val snapRaw = alert.snapshotB64?.trim().orEmpty()
+            val snapBitmap = if (snapRaw.isNotEmpty()) {
+                try {
+                    val cleanB64 = snapRaw.substringAfter("base64,", snapRaw)
+                    val bytes = Base64.decode(cleanB64, Base64.DEFAULT)
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                } catch (_: Exception) {
+                    null
+                }
+            } else {
+                null
+            }
+            if (snapBitmap != null) {
+                cardAlertSnapshot.visibility = View.VISIBLE
+                ivAlertSnapshot.setImageBitmap(snapBitmap)
+            } else {
+                cardAlertSnapshot.visibility = View.GONE
+                ivAlertSnapshot.setImageDrawable(null)
             }
 
             if (alert.location != null) {

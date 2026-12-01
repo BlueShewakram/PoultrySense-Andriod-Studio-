@@ -202,18 +202,18 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- ─── MANUAL IP SECTION ─── -->
+        <!-- ─── MANUAL IP / REMOTE URL SECTION ─── -->
         <TextView
             android:id="@+id/tvManualToggle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="8dp"
             android:fontFamily="sans-serif-bold"
-            android:text="HOST IP CONFIGURATION"
+            android:text="HOST IP OR REMOTE URL"
             android:textColor="@color/text_muted"
             android:textSize="11sp" />
 
-        <!-- IP Address EditText -->
+        <!-- IP Address or Remote URL EditText -->
         <com.google.android.material.textfield.TextInputLayout
             android:id="@+id/tilServerIp"
             style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
@@ -235,12 +235,42 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:fontFamily="sans-serif-medium"
-                android:hint="@string/ai_server_ip_hint"
-                android:inputType="text"
+                android:hint="e.g. 192.168.1.50, 100.x.y.z, or https://..."
+                android:inputType="textUri"
                 android:textColor="#0F172A"
                 android:textColorHighlight="#BAE6FD"
                 android:textColorHint="#64748B"
                 android:textSize="14sp" />
+        </com.google.android.material.textfield.TextInputLayout>
+
+        <!-- Optional API Token (for remote tunnels / protected hubs) -->
+        <com.google.android.material.textfield.TextInputLayout
+            android:id="@+id/tilApiToken"
+            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            app:boxBackgroundColor="#F8FAFC"
+            app:boxCornerRadiusBottomEnd="14dp"
+            app:boxCornerRadiusBottomStart="14dp"
+            app:boxCornerRadiusTopEnd="14dp"
+            app:boxCornerRadiusTopStart="14dp"
+            app:boxStrokeColor="#CBD5E1"
+            app:boxStrokeWidth="1dp"
+            app:boxStrokeWidthFocused="1.5dp"
+            app:hintTextColor="#0284C7"
+            android:textColorHint="#64748B">
+
+            <com.google.android.material.textfield.TextInputEditText
+                android:id="@+id/etApiToken"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-medium"
+                android:hint="Optional API Token (leave blank on LAN)"
+                android:inputType="textVisiblePassword"
+                android:textColor="#0F172A"
+                android:textColorHint="#64748B"
+                android:textSize="13sp" />
         </com.google.android.material.textfield.TextInputLayout>
 
         <!-- Connection Status Badge (hidden by default) -->

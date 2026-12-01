@@ -14,6 +14,7 @@ import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import com.bumptech.glide.Glide
 import com.example.poultrysense.R
+import com.example.poultrysense.data.AiServerClient
 import com.example.poultrysense.data.AiServerScanner
 import com.example.poultrysense.data.AppSettingsPreferences
 import com.example.poultrysense.data.CheckupSessionManager
@@ -65,10 +66,7 @@ class ProfileFragment : Fragment() {
     private val authRepository = AuthRepository()
     private fun profileRepository(): ProfileRepository = ProfileRepository(requireContext())
 
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(2, TimeUnit.SECONDS)
-        .readTimeout(2, TimeUnit.SECONDS)
-        .build()
+    private val httpClient = AiServerClient.sharedClient
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -151,9 +149,8 @@ class ProfileFragment : Fragment() {
         // 1. Hardware Readiness & Setup Progress
         updateHardwareReadiness()
 
-        // 2. Server IP Info Subtext
-        val ip = ServerPreferences.getIp(ctx)
-        binding.tvAiServerSubtext.text = "$ip • Port 5000"
+        // 2. Server IP / Endpoint Info Subtext
+        binding.tvAiServerSubtext.text = ServerPreferences.getDisplayLabel(ctx)
 
         // 3. Listen to Firebase and only count the sensor as online when its
         //    timestamp is fresh (older cached values are not "live").
@@ -200,7 +197,7 @@ class ProfileFragment : Fragment() {
         aiServerPowerListener = aiPowerListener
         aiServerRef.addValueEventListener(aiPowerListener)
 
-        // 5. Listen to Firebase Realtime Database for AI Server IP changes (automatic modem/port migration)
+        // 5. Listen to Firebase Realtime Database for AI Server LAN / Remote endpoint changes
         val aiServerIpRef = realtimeDb.getReference("system_control").child("ai_server_ip")
         aiServerIpListener?.let {
             aiServerIpRef.removeEventListener(it)
@@ -208,18 +205,32 @@ class ProfileFragment : Fragment() {
         val aiIpListener = object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
                 if (_binding == null) return
-                val ctx = context ?: return
-                val cloudIp = when (val v = snapshot.value) {
-                    is String -> v.trim()
-                    is Map<*, *> -> (v["ip"] as? String)?.trim()
-                    else -> null
+                val currentCtx = context ?: return
+                var lanIp: String? = null
+                var remoteUrl: String? = null
+                when (val v = snapshot.value) {
+                    is String -> lanIp = v.trim().ifEmpty { null }
+                    is Map<*, *> -> {
+                        lanIp = ((v["lan_ip"] as? String) ?: (v["ip"] as? String))?.trim()?.ifEmpty { null }
+                        remoteUrl = ((v["remote_url"] as? String) ?: (v["tailscale_ip"] as? String))
+                            ?.trim()?.ifEmpty { null }
+                    }
                 }
-                if (!cloudIp.isNullOrBlank()) {
-                    val currentIp = ServerPreferences.getIp(ctx)
-                    if (currentIp != cloudIp) {
-                        ServerPreferences.saveIp(ctx, cloudIp)
-                        binding.tvAiServerSubtext.text = "$cloudIp • Port 5000"
-                        checkAiHubLiveStatus()
+                ServerPreferences.saveCloudEndpoints(currentCtx, lanIp, remoteUrl)
+                val current = ServerPreferences.getIp(currentCtx)
+                val apiToken = ServerPreferences.getApiToken(currentCtx)
+                lifecycleScope.launch(Dispatchers.IO) {
+                    // Only switch active endpoint if it verifies reachable (prefer LAN, then Remote)
+                    val reachable = listOfNotNull(lanIp, remoteUrl)
+                        .firstOrNull { AiServerScanner.verifyServer(it, apiToken) }
+                    if (!reachable.isNullOrBlank() && reachable != current) {
+                        ServerPreferences.saveIp(currentCtx, reachable)
+                        withContext(Dispatchers.Main) {
+                            if (_binding != null) {
+                                binding.tvAiServerSubtext.text = ServerPreferences.getDisplayLabel(currentCtx)
+                                checkAiHubLiveStatus()
+                            }
+                        }
                     }
                 }
             }
@@ -309,12 +320,11 @@ class ProfileFragment : Fragment() {
         var ip = ServerPreferences.getIp(ctx)
 
         lifecycleScope.launch(Dispatchers.IO) {
-            var url = "http://$ip:5000/status"
             var hubOnline = false
             var visionOnline = false
             var isPaused = false
             try {
-                val request = Request.Builder().url(url).build()
+                val request = AiServerClient.newRequest(ctx, "/status")
                 val response = httpClient.newCall(request).execute()
                 if (response.isSuccessful) {
                     hubOnline = true
@@ -330,27 +340,34 @@ class ProfileFragment : Fragment() {
             } catch (_: Exception) {
             }
 
-            // If saved IP is unreachable, attempt automatic cloud recovery via Firebase
+            // If saved endpoint is unreachable, attempt automatic LAN + Remote recovery via Firebase
             if (!hubOnline) {
-                val cloudIp = AiServerScanner.fetchCloudServerIp()
-                if (!cloudIp.isNullOrBlank() && cloudIp != ip) {
-                    try {
-                        val fallbackUrl = "http://$cloudIp:5000/status"
-                        val request = Request.Builder().url(fallbackUrl).build()
-                        val response = httpClient.newCall(request).execute()
-                        if (response.isSuccessful) {
-                            hubOnline = true
-                            val body = response.body?.string()
-                            if (!body.isNullOrBlank()) {
-                                val status = Gson().fromJson(body, AiStatusResponse::class.java)
-                                isPaused = status?.paused == true
-                                visionOnline = status?.active == true && !isPaused
+                val cloud = AiServerScanner.fetchCloudEndpoints()
+                if (cloud != null) {
+                    ServerPreferences.saveCloudEndpoints(ctx, cloud.lanIp, cloud.remoteUrl)
+                    val candidates = listOfNotNull(cloud.lanIp, cloud.remoteUrl)
+                        .filter { it.isNotBlank() && it != ip }
+                    for (candidate in candidates) {
+                        try {
+                            val fallbackUrl = "${ServerPreferences.toBaseUrl(candidate)}/status"
+                            val request = AiServerClient.newRawUrlRequest(ctx, fallbackUrl)
+                            val response = httpClient.newCall(request).execute()
+                            if (response.isSuccessful) {
+                                hubOnline = true
+                                val body = response.body?.string()
+                                if (!body.isNullOrBlank()) {
+                                    val status = Gson().fromJson(body, AiStatusResponse::class.java)
+                                    isPaused = status?.paused == true
+                                    visionOnline = status?.active == true && !isPaused
+                                }
+                                ip = candidate
+                                ServerPreferences.saveIp(ctx, candidate)
+                                response.close()
+                                break
                             }
-                            ip = cloudIp
-                            ServerPreferences.saveIp(ctx, cloudIp)
-                        }
-                        response.close()
-                    } catch (_: Exception) {}
+                            response.close()
+                        } catch (_: Exception) {}
+                    }
                 }
             }
 
@@ -359,7 +376,7 @@ class ProfileFragment : Fragment() {
                 isAiHubOnline = hubOnline
                 isVisionOnline = visionOnline
                 isAiServerPaused = isPaused
-                binding.tvAiServerSubtext.text = "$ip • Port 5000"
+                binding.tvAiServerSubtext.text = ServerPreferences.getDisplayLabel(ctx)
                 if (hubOnline) {
                     setSwitchWithoutTriggeringListener(
                         !isPaused,
@@ -368,7 +385,7 @@ class ProfileFragment : Fragment() {
                 } else {
                     setSwitchWithoutTriggeringListener(
                         false,
-                        "AI server offline • $ip:5000"
+                        "AI server offline • ${ServerPreferences.getDisplayLabel(ctx)}"
                     )
                 }
                 updateHardwareReadiness()
@@ -596,7 +613,6 @@ class ProfileFragment : Fragment() {
 
     private fun executeServerPowerToggle(turnOn: Boolean) {
         val ctx = context ?: return
-        val ip = ServerPreferences.getIp(ctx)
         val state = if (turnOn) "on" else "off"
         binding.tvAiServerPowerStatus.text = if (turnOn) "Starting AI server on PC..." else "Turning off AI server..."
 
@@ -612,11 +628,10 @@ class ProfileFragment : Fragment() {
                 }
             }
 
-            // 1. Immediate LAN call if already running
+            // 1. Immediate direct call if already reachable (LAN or Remote)
             try {
                 val endpoint = if (turnOn) "resume" else "pause"
-                val url = "http://$ip:5000/server/$endpoint"
-                val request = Request.Builder().url(url).build()
+                val request = AiServerClient.newRequest(ctx, "/server/$endpoint")
                 val response = httpClient.newCall(request).execute()
                 if (response.isSuccessful) {
                     directCallSucceeded = true
@@ -638,11 +653,11 @@ class ProfileFragment : Fragment() {
                     }
                 }
 
-                // Poll for up to 18 seconds waiting for PC to launch and listen on port 5000
+                // Poll for up to 18 seconds waiting for PC to launch and listen
                 for (attempt in 1..18) {
                     delay(1000)
                     try {
-                        val pingReq = Request.Builder().url("http://$ip:5000/status").build()
+                        val pingReq = AiServerClient.newRequest(ctx, "/status")
                         val pingResp = httpClient.newCall(pingReq).execute()
                         if (pingResp.isSuccessful) {
                             directCallSucceeded = true
@@ -859,7 +874,8 @@ class ProfileFragment : Fragment() {
         val dialogBinding = DialogDesktopPowerBinding.inflate(layoutInflater)
         dialog.setContentView(dialogBinding.root)
 
-        val ip = ServerPreferences.getIp(ctx)
+        val displayEndpoint = ServerPreferences.getDisplayLabel(ctx)
+        val baseUrl = ServerPreferences.getBaseUrl(ctx)
 
         // Live desktop server connection check
         val checkDesktopStatus = {
@@ -867,12 +883,11 @@ class ProfileFragment : Fragment() {
                 ColorStateList.valueOf(ContextCompat.getColor(ctx, R.color.text_muted))
             dialogBinding.tvDesktopStatusTitle.text = "Checking Desktop Status..."
             dialogBinding.tvDesktopStatusTitle.setTextColor(ContextCompat.getColor(ctx, R.color.text_primary))
-            dialogBinding.tvDesktopStatusSubtext.text = "$ip • Port 5000"
+            dialogBinding.tvDesktopStatusSubtext.text = displayEndpoint
 
             lifecycleScope.launch(Dispatchers.IO) {
-                val url = "http://$ip:5000/status"
                 val isOnline = try {
-                    val request = Request.Builder().url(url).build()
+                    val request = AiServerClient.newRequest(ctx, "/status")
                     val response = httpClient.newCall(request).execute()
                     val ok = response.isSuccessful
                     response.close()
@@ -888,13 +903,13 @@ class ProfileFragment : Fragment() {
                             ColorStateList.valueOf(ContextCompat.getColor(ctx, R.color.healthy))
                         dialogBinding.tvDesktopStatusTitle.text = "Desktop AI Server Online"
                         dialogBinding.tvDesktopStatusTitle.setTextColor(ContextCompat.getColor(ctx, R.color.healthy))
-                        dialogBinding.tvDesktopStatusSubtext.text = "Connected at http://$ip:5000"
+                        dialogBinding.tvDesktopStatusSubtext.text = "Connected at $baseUrl"
                     } else {
                         dialogBinding.dotDesktopStatus.backgroundTintList =
                             ColorStateList.valueOf(ContextCompat.getColor(ctx, R.color.critical))
                         dialogBinding.tvDesktopStatusTitle.text = "Desktop PC Offline / Standby"
                         dialogBinding.tvDesktopStatusTitle.setTextColor(ContextCompat.getColor(ctx, R.color.critical))
-                        dialogBinding.tvDesktopStatusSubtext.text = "Host unreachable at $ip:5000"
+                        dialogBinding.tvDesktopStatusSubtext.text = "Host unreachable at $baseUrl"
                     }
                 }
             }
@@ -910,39 +925,51 @@ class ProfileFragment : Fragment() {
         dialogBinding.btnShutdownDesktop.setOnClickListener {
             MaterialAlertDialogBuilder(ctx)
                 .setTitle("Shut Down Desktop Computer?")
-                .setMessage("Are you sure you want to shut down your desktop computer ($ip)? The AI vision server and stream will go offline.")
+                .setMessage("Are you sure you want to shut down your desktop computer ($displayEndpoint)? The AI vision server and stream will go offline.")
                 .setPositiveButton("Shut Down") { _, _ ->
                     dialogBinding.btnShutdownDesktop.isEnabled = false
                     dialogBinding.btnShutdownDesktop.text = "Sending Shutdown Signal..."
 
                     lifecycleScope.launch(Dispatchers.IO) {
-                        // 1. Dispatch cloud shutdown signal to Firebase (received by ESP32)
+                        var fbDispatched = false
+                        // 1. Dispatch timestamped command via Firebase (consumed & cleared by Edge PC)
                         try {
                             val db = FirebaseConfig.database()
-                            db.getReference("system_control").updateChildren(mapOf("shutdown" to true, "timestamp" to System.currentTimeMillis()))
+                            db.getReference("system_control")
+                                .child("commands")
+                                .child("shutdown")
+                                .setValue(
+                                    mapOf(
+                                        "action" to "shutdown",
+                                        "timestamp" to System.currentTimeMillis()
+                                    )
+                                ).await()
+                            fbDispatched = true
                         } catch (_: Exception) {}
 
-                        // 2. Dispatch direct HTTP shutdown signal to Desktop AI Server
-                        val shutdownUrl = "http://$ip:5000/power/shutdown"
+                        // 2. Dispatch direct POST HTTP shutdown signal to Desktop AI Server
                         val emptyBody = okhttp3.RequestBody.create(null, ByteArray(0))
                         var success = false
                         var message = ""
 
                         try {
-                            val request = Request.Builder().url(shutdownUrl).post(emptyBody).build()
+                            val request = AiServerClient.newRequest(ctx, "/power/shutdown") {
+                                post(emptyBody)
+                            }
                             val response = httpClient.newCall(request).execute()
                             success = response.isSuccessful
                             response.close()
-                            message = "Shutdown command acknowledged by Desktop PC ($ip)"
+                            message = if (success) {
+                                "Shutdown command acknowledged by Desktop PC"
+                            } else {
+                                "Server returned HTTP ${response.code}"
+                            }
                         } catch (e: Exception) {
-                            try {
-                                val getReq = Request.Builder().url(shutdownUrl).build()
-                                val resp = httpClient.newCall(getReq).execute()
-                                success = resp.isSuccessful
-                                resp.close()
-                                message = "Shutdown command sent to Desktop PC ($ip)"
-                            } catch (ex: Exception) {
-                                message = "Failed to contact desktop at $ip. Ensure server is running."
+                            if (fbDispatched) {
+                                success = true
+                                message = "Remote shutdown command queued via Firebase"
+                            } else {
+                                message = "Failed to contact desktop at $baseUrl. Ensure server is running."
                             }
                         }
 
@@ -990,10 +1017,9 @@ class ProfileFragment : Fragment() {
             val startTime = System.currentTimeMillis()
 
             lifecycleScope.launch(Dispatchers.IO) {
-                val url = "http://$ip:5000/status"
                 var latencyMs = 0L
                 val isOnline = try {
-                    val request = Request.Builder().url(url).build()
+                    val request = AiServerClient.newRequest(ctx, "/status")
                     val response = httpClient.newCall(request).execute()
                     latencyMs = System.currentTimeMillis() - startTime
                     val ok = response.isSuccessful
@@ -1172,35 +1198,33 @@ class ProfileFragment : Fragment() {
         val dialogBinding = DialogAiServerSettingsBinding.inflate(layoutInflater)
         dialog.setContentView(dialogBinding.root)
 
-        // Pre-fill current IP
+        // Pre-fill current endpoint and optional API token
         val currentIp = ServerPreferences.getIp(ctx)
         dialogBinding.etServerIp.setText(currentIp)
+        dialogBinding.etApiToken.setText(ServerPreferences.getApiToken(ctx))
 
-        // Asynchronously check if Firebase has a newer reported IP for this PC
+        // Asynchronously check if Firebase has LAN or Remote endpoints reported for this PC
         lifecycleScope.launch(Dispatchers.IO) {
-            val cloudIp = AiServerScanner.fetchCloudServerIp()
-            if (!cloudIp.isNullOrBlank() && cloudIp != currentIp) {
+            val cloud = AiServerScanner.fetchCloudEndpoints()
+            val candidate = cloud?.lanIp ?: cloud?.remoteUrl
+            if (!candidate.isNullOrBlank() && candidate != currentIp) {
                 withContext(Dispatchers.Main) {
                     dialogBinding.layoutDiscoveredBanner.visibility = View.VISIBLE
-                    dialogBinding.tvDiscoveredMessage.text = "Edge PC registered at $cloudIp via Cloud"
+                    val remoteHint = cloud?.remoteUrl?.let { " | Remote: $it" } ?: ""
+                    dialogBinding.tvDiscoveredMessage.text = "Cloud Registry: ${cloud?.lanIp ?: candidate}$remoteHint"
                     if (dialogBinding.etServerIp.text.isNullOrBlank() || dialogBinding.etServerIp.text.toString() == "192.168.137.1") {
-                        dialogBinding.etServerIp.setText(cloudIp)
+                        dialogBinding.etServerIp.setText(candidate)
                     }
                 }
             }
         }
 
-        val testClient = OkHttpClient.Builder()
-            .connectTimeout(3, TimeUnit.SECONDS)
-            .readTimeout(3, TimeUnit.SECONDS)
-            .build()
-
-        // 1-Tap Auto-Scan for AI Hub
+        // 1-Tap Auto-Scan for AI Hub (Hybrid: LAN first, then Remote fallback)
         dialogBinding.btnAutoScanHub.setOnClickListener {
             dialogBinding.btnAutoScanHub.isEnabled = false
             dialogBinding.layoutAutoScanning.visibility = View.VISIBLE
             dialogBinding.layoutDiscoveredBanner.visibility = View.GONE
-            dialogBinding.tvScanProgress.text = "Searching local Wi-Fi for AI Hub..."
+            dialogBinding.tvScanProgress.text = "Searching local Wi-Fi & remote endpoints..."
 
             lifecycleScope.launch {
                 val foundIp = AiServerScanner.discoverServer(ctx) { progress ->
@@ -1215,26 +1239,27 @@ class ProfileFragment : Fragment() {
                 if (foundIp != null) {
                     dialogBinding.etServerIp.setText(foundIp)
                     dialogBinding.layoutDiscoveredBanner.visibility = View.VISIBLE
-                    dialogBinding.tvDiscoveredMessage.text = "Connected to AI Hub ($foundIp)!"
+                    val modeTag = if (ServerPreferences.isRemoteEndpoint(foundIp)) "Remote" else "LAN"
+                    dialogBinding.tvDiscoveredMessage.text = "Connected ($modeTag): $foundIp"
                     ServerPreferences.saveIp(ctx, foundIp)
-                    binding.tvAiServerSubtext.text = "$foundIp • Port 5000"
+                    binding.tvAiServerSubtext.text = ServerPreferences.getDisplayLabel(ctx)
 
                     // Update connection status
                     dialogBinding.layoutConnectionStatus.visibility = View.VISIBLE
                     dialogBinding.ivConnectionStatusIcon.setImageResource(R.drawable.ic_check_circle)
                     dialogBinding.ivConnectionStatusIcon.imageTintList =
                         ContextCompat.getColorStateList(ctx, R.color.primary)
-                    dialogBinding.tvConnectionStatus.text = "AI Hub Active & Ready"
+                    dialogBinding.tvConnectionStatus.text = "AI Hub Active & Ready ($modeTag)"
                     dialogBinding.tvConnectionStatus.setTextColor(
                         ContextCompat.getColor(ctx, R.color.primary)
                     )
 
-                    Toast.makeText(ctx, "Connected to PoultrySense AI Hub", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, "Connected to PoultrySense AI Hub ($modeTag)", Toast.LENGTH_SHORT).show()
                     checkAiHubLiveStatus()
                 } else {
                     Toast.makeText(
                         ctx,
-                        "Could not auto-detect AI Hub. Please ensure start_ai_server.bat is running on your PC.",
+                        "Could not auto-detect AI Hub. Ensure the Edge PC server is running (on Wi-Fi or Tailscale/Tunnel).",
                         Toast.LENGTH_LONG
                     ).show()
                 }
@@ -1243,10 +1268,11 @@ class ProfileFragment : Fragment() {
 
         // Test Connection
         dialogBinding.btnTestConnection.setOnClickListener {
-            val rawIp = dialogBinding.etServerIp.text?.toString()?.trim() ?: ""
-            val ip = rawIp.removePrefix("http://").removePrefix("https://").substringBefore(":").trimEnd('/')
-            if (ip.isEmpty()) {
-                dialogBinding.tilServerIp.error = "Please enter an IP address"
+            val rawEndpoint = dialogBinding.etServerIp.text?.toString()?.trim() ?: ""
+            val endpoint = ServerPreferences.cleanEndpointInput(rawEndpoint)
+            val token = dialogBinding.etApiToken.text?.toString()?.trim() ?: ""
+            if (endpoint.isEmpty()) {
+                dialogBinding.tilServerIp.error = "Please enter an IP address or URL"
                 return@setOnClickListener
             }
             dialogBinding.tilServerIp.error = null
@@ -1255,16 +1281,7 @@ class ProfileFragment : Fragment() {
             dialogBinding.layoutConnectionStatus.visibility = View.GONE
 
             lifecycleScope.launch(Dispatchers.IO) {
-                val url = "http://$ip:5000/status"
-                val success = try {
-                    val request = Request.Builder().url(url).build()
-                    val response = testClient.newCall(request).execute()
-                    val ok = response.isSuccessful
-                    response.close()
-                    ok
-                } catch (e: Exception) {
-                    false
-                }
+                val success = AiServerScanner.verifyServer(endpoint, token)
 
                 withContext(Dispatchers.Main) {
                     if (_binding == null) return@withContext
@@ -1295,15 +1312,18 @@ class ProfileFragment : Fragment() {
 
         // Save
         dialogBinding.btnSaveServerSettings.setOnClickListener {
-            val ip = dialogBinding.etServerIp.text?.toString()?.trim() ?: ""
-            if (ip.isEmpty()) {
-                dialogBinding.tilServerIp.error = "Please enter an IP address"
+            val rawEndpoint = dialogBinding.etServerIp.text?.toString()?.trim() ?: ""
+            val endpoint = ServerPreferences.cleanEndpointInput(rawEndpoint)
+            val token = dialogBinding.etApiToken.text?.toString()?.trim() ?: ""
+            if (endpoint.isEmpty()) {
+                dialogBinding.tilServerIp.error = "Please enter an IP address or URL"
                 return@setOnClickListener
             }
             dialogBinding.tilServerIp.error = null
-            ServerPreferences.saveIp(ctx, ip)
-            binding.tvAiServerSubtext.text = "$ip • Port 5000"
-            Toast.makeText(ctx, "Server IP saved: $ip", Toast.LENGTH_SHORT).show()
+            ServerPreferences.saveApiToken(ctx, token)
+            ServerPreferences.saveIp(ctx, endpoint)
+            binding.tvAiServerSubtext.text = ServerPreferences.getDisplayLabel(ctx)
+            Toast.makeText(ctx, "Endpoint saved: $endpoint", Toast.LENGTH_SHORT).show()
             checkAiHubLiveStatus()
             dialog.dismiss()
         }

@@ -12,6 +12,8 @@ import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import com.example.poultrysense.R
 import com.example.poultrysense.databinding.FragmentHomeBinding
+import com.example.poultrysense.data.AiServerClient
+import com.example.poultrysense.data.AiServerScanner
 import com.example.poultrysense.data.ServerPreferences
 import com.example.poultrysense.data.FarmZoneManager
 import com.example.poultrysense.data.FirebaseConfig
@@ -42,10 +44,8 @@ class HomeFragment : Fragment() {
     private var _binding: FragmentHomeBinding? = null
     private val binding get() = _binding!!
 
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(3000, TimeUnit.MILLISECONDS)
-        .readTimeout(3000, TimeUnit.MILLISECONDS)
-        .build()
+    private val httpClient = AiServerClient.sharedClient
+    private var userRequestedRemoteStream = false
 
     private var liveFlockCount: Int? = null
     private var liveHealthyCount: Int? = null
@@ -150,14 +150,18 @@ class HomeFragment : Fragment() {
             val cameraIndex = zone.cameraChannelId - 1
             val ctx = context
             if (ctx != null) {
-                val baseUrl = ServerPreferences.getBaseUrl(ctx)
                 viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
                     try {
-                        val request = Request.Builder()
-                            .url("$baseUrl/api/camera/select?camera_index=$cameraIndex")
-                            .post(ByteArray(0).toRequestBody(null))
-                            .build()
+                        val request = AiServerClient.newRequest(
+                            ctx,
+                            "/api/camera/select?camera_index=$cameraIndex"
+                        ) { post(ByteArray(0).toRequestBody(null)) }
                         httpClient.newCall(request).execute().close()
+                    } catch (_: Exception) {}
+                    try {
+                        realtimeDb.getReference("system_control")
+                            .child("active_camera")
+                            .setValue(cameraIndex)
                     } catch (_: Exception) {}
                 }
             }
@@ -421,37 +425,67 @@ class HomeFragment : Fragment() {
 
     private fun startStreamPolling() {
         stopStreamPolling()
-        val serverUrl = ServerPreferences.getBaseUrl(requireContext()) + "/raw_frame.jpg"
+        val ctx = context ?: return
+        val remoteOnDemand = (ServerPreferences.isRemoteMode(ctx) || ServerPreferences.isMeteredConnection(ctx)) &&
+            ServerPreferences.isRemoteOnDemandEnabled(ctx)
+        if (remoteOnDemand && !userRequestedRemoteStream) {
+            binding.ivDashboardStream.visibility = View.GONE
+            binding.layoutOfflinePlaceholder.visibility = View.VISIBLE
+            binding.tvFeedBadge.text = "REMOTE ECO"
+            binding.tvStreamPlaceholderTitle.text = "Remote Cloud Mode"
+            binding.tvStreamPlaceholderSubtitle.text = "Tap to load live preview (~480p data saver)"
+            binding.tvCameraStatus.text = "Remote • On-Demand"
+            binding.layoutOfflinePlaceholder.setOnClickListener {
+                userRequestedRemoteStream = true
+                startStreamPolling()
+            }
+            return
+        }
+
+        val lowBandwidth = ServerPreferences.shouldUseLowBandwidthStream(ctx)
+        val framePath = if (lowBandwidth) "/raw_frame.jpg?w=480&q=45" else "/raw_frame.jpg"
+        val frameDelayMs = if (lowBandwidth) 220L else 60L
         val decodeOptions = BitmapFactory.Options().apply {
             inPreferredConfig = Bitmap.Config.RGB_565
         }
         streamJob = viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
-            val request = Request.Builder().url(serverUrl).header("Cache-Control", "no-cache").build()
+            val request = AiServerClient.newRequest(ctx, framePath) {
+                header("Cache-Control", "no-cache")
+            }
+            var consecutiveErrors = 0
             while (isActive) {
                 try {
                     val response = httpClient.newCall(request).execute()
                     if (response.isSuccessful) {
                         val bytes = response.body?.bytes()
                         if (bytes != null && bytes.isNotEmpty()) {
+                            consecutiveErrors = 0
                             val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions)
                             withContext(Dispatchers.Main) {
                                 if (_binding != null) {
                                     binding.ivDashboardStream.setImageBitmap(bitmap)
                                     binding.ivDashboardStream.visibility = View.VISIBLE
                                     binding.layoutOfflinePlaceholder.visibility = View.GONE
-                                    binding.tvFeedBadge.text = "LIVE STREAM"
-                                    binding.tvCameraStatus.text = "Live Stream • Active"
+                                    binding.tvFeedBadge.text = if (lowBandwidth) "LIVE ECO" else "LIVE STREAM"
+                                    binding.tvCameraStatus.text = if (lowBandwidth) "Live Stream • Remote Eco" else "Live Stream • Active"
                                 }
                             }
                         }
                     } else {
+                        consecutiveErrors++
                         showOfflinePlaceholder()
                     }
                     response.close()
                 } catch (e: Exception) {
+                    consecutiveErrors++
                     showOfflinePlaceholder()
                 }
-                delay(60)
+                val waitMs = if (consecutiveErrors > 0) {
+                    minOf(2500L, frameDelayMs * consecutiveErrors)
+                } else {
+                    frameDelayMs
+                }
+                delay(waitMs)
             }
         }
     }
@@ -465,15 +499,18 @@ class HomeFragment : Fragment() {
         lastHomeCloudIpCheck = now
 
         viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
-            val cloudIp = com.example.poultrysense.data.AiServerScanner.fetchCloudServerIp() ?: return@launch
-            val currentIp = ServerPreferences.getIp(ctx)
-            if (cloudIp.isNotBlank() && cloudIp != currentIp) {
-                if (com.example.poultrysense.data.AiServerScanner.verifyServer(cloudIp)) {
-                    ServerPreferences.saveIp(ctx, cloudIp)
-                    withContext(Dispatchers.Main) {
-                        if (_binding != null) {
-                            startStreamPolling()
-                        }
+            val cloud = AiServerScanner.fetchCloudEndpoints() ?: return@launch
+            ServerPreferences.saveCloudEndpoints(ctx, cloud.lanIp, cloud.remoteUrl)
+            val apiToken = ServerPreferences.getApiToken(ctx)
+            val current = ServerPreferences.getIp(ctx)
+            val candidate = listOfNotNull(cloud.lanIp, cloud.remoteUrl)
+                .firstOrNull { it.isNotBlank() && AiServerScanner.verifyServer(it, apiToken) }
+                ?: return@launch
+            if (candidate != current) {
+                ServerPreferences.saveIp(ctx, candidate)
+                withContext(Dispatchers.Main) {
+                    if (_binding != null) {
+                        startStreamPolling()
                     }
                 }
             }
@@ -560,12 +597,12 @@ class HomeFragment : Fragment() {
         firebaseSensorListener = listener
         liveRef.addValueEventListener(listener)
 
-        // 2. Fallback / Local PC Server polling (if the customer also runs local Python AI)
-        val serverUrl = ServerPreferences.getBaseUrl(requireContext()) + "/status"
+        // 2. Fallback / Local or Remote Edge AI status polling (lightweight JSON)
+        val ctx = context ?: return
         statusJob = viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
-            val request = Request.Builder().url(serverUrl).build()
             while (isActive) {
                 try {
+                    val request = AiServerClient.newRequest(ctx, "/status")
                     val response = httpClient.newCall(request).execute()
                     if (response.isSuccessful) {
                         val body = response.body?.string()

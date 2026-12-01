@@ -23,6 +23,7 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import com.example.poultrysense.R
+import com.example.poultrysense.data.AiServerClient
 import com.example.poultrysense.data.FirebaseConfig
 import com.example.poultrysense.data.SensorTelemetry
 import com.example.poultrysense.data.ServerPreferences
@@ -75,10 +76,7 @@ class MonitorFragment : Fragment() {
     private var _binding: FragmentMonitorBinding? = null
     private val binding get() = _binding!!
 
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(3000, TimeUnit.MILLISECONDS)
-        .readTimeout(3000, TimeUnit.MILLISECONDS)
-        .build()
+    private val httpClient = AiServerClient.sharedClient
 
     private val gson = Gson()
     private var streamJob: Job? = null
@@ -94,6 +92,7 @@ class MonitorFragment : Fragment() {
     private var hasShownMascotOnEntry = false
     private var hasShownOfflineMascotAlert = false
     private var isStreamReceivingFrames = false
+    private var userRequestedRemoteStream = false
     private var clientDisplayFps = 0.0
     private val notifiedMascotAlerts = mutableSetOf<String>()
     enum class VideoFeedMode {
@@ -204,13 +203,11 @@ class MonitorFragment : Fragment() {
 
     private fun switchAiServerCamera(cameraIndex: Int) {
         val ctx = context ?: return
-        val baseUrl = ServerPreferences.getBaseUrl(ctx)
         viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
             try {
-                val request = Request.Builder()
-                    .url("$baseUrl/api/camera/select?camera_index=$cameraIndex")
-                    .post(ByteArray(0).toRequestBody(null))
-                    .build()
+                val request = AiServerClient.newRequest(ctx, "/api/camera/select?camera_index=$cameraIndex") {
+                    post(ByteArray(0).toRequestBody(null))
+                }
                 httpClient.newCall(request).execute().close()
             } catch (_: Exception) {
             }
@@ -297,13 +294,25 @@ class MonitorFragment : Fragment() {
             binding.layoutMonitorOffline.visibility = View.GONE
             binding.ivMonitorStream.visibility = View.VISIBLE
         } else {
+            val ctx = context
+            val isRemotePaused = ctx != null && cameraAssigned &&
+                (ServerPreferences.isRemoteMode(ctx) || ServerPreferences.isMeteredConnection(ctx)) &&
+                ServerPreferences.isRemoteOnDemandEnabled(ctx) &&
+                !userRequestedRemoteStream
             binding.layoutMonitorOffline.visibility = View.VISIBLE
             binding.ivMonitorStream.visibility = View.GONE
-            binding.tvOfflineTitle.text = if (cameraAssigned) "Waiting for Camera Signal" else "No Camera Assigned"
-            binding.tvMonitorStatusSub.text = if (cameraAssigned) {
-                "Start the AI server and connect ${zone.cameraName} to stream."
+            if (isRemotePaused) {
+                binding.tvOfflineTitle.text = "Remote Mode • Video Paused"
+                binding.tvMonitorStatusSub.text = "Telemetry & alerts stay live. Tap below to stream low-bandwidth video (~480p)."
+                binding.btnOfflineRetry.text = "Watch Live (Eco)"
             } else {
-                "Tap here to assign Camera 1, 2, or 3 to ${zone.fullDisplayName}."
+                binding.tvOfflineTitle.text = if (cameraAssigned) "Waiting for Camera Signal" else "No Camera Assigned"
+                binding.tvMonitorStatusSub.text = if (cameraAssigned) {
+                    "Start the AI server and connect ${zone.cameraName} to stream."
+                } else {
+                    "Tap here to assign Camera 1, 2, or 3 to ${zone.fullDisplayName}."
+                }
+                binding.btnOfflineRetry.text = "Retry"
             }
             binding.layoutMonitorOffline.setOnClickListener {
                 if (!cameraAssigned) {
@@ -471,15 +480,18 @@ class MonitorFragment : Fragment() {
         lastIpRecoveryAttempt = now
 
         viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
-            val cloudIp = AiServerScanner.fetchCloudServerIp() ?: return@launch
+            val cloud = AiServerScanner.fetchCloudEndpoints() ?: return@launch
+            ServerPreferences.saveCloudEndpoints(ctx, cloud.lanIp, cloud.remoteUrl)
+            val apiToken = ServerPreferences.getApiToken(ctx)
             val currentIp = ServerPreferences.getIp(ctx)
-            if (cloudIp.isNotBlank() && cloudIp != currentIp) {
-                if (AiServerScanner.verifyServer(cloudIp)) {
-                    ServerPreferences.saveIp(ctx, cloudIp)
-                    withContext(Dispatchers.Main) {
-                        if (_binding != null) {
-                            startCameraStream()
-                        }
+            val candidate = listOfNotNull(cloud.lanIp, cloud.remoteUrl)
+                .firstOrNull { it.isNotBlank() && AiServerScanner.verifyServer(it, apiToken) }
+                ?: return@launch
+            if (candidate != currentIp) {
+                ServerPreferences.saveIp(ctx, candidate)
+                withContext(Dispatchers.Main) {
+                    if (_binding != null) {
+                        startCameraStream()
                     }
                 }
             }
@@ -488,9 +500,19 @@ class MonitorFragment : Fragment() {
 
     private fun setupOfflineRetry() {
         binding.btnOfflineRetry.setOnClickListener {
-            attemptCloudIpRecovery()
-            startCameraStream()
-            Toast.makeText(context, "Retrying camera stream…", Toast.LENGTH_SHORT).show()
+            val ctx = context ?: return@setOnClickListener
+            val isRemotePaused = (ServerPreferences.isRemoteMode(ctx) || ServerPreferences.isMeteredConnection(ctx)) &&
+                ServerPreferences.isRemoteOnDemandEnabled(ctx) &&
+                !userRequestedRemoteStream
+            if (isRemotePaused) {
+                userRequestedRemoteStream = true
+                startCameraStream()
+                Toast.makeText(ctx, "Starting low-bandwidth remote stream…", Toast.LENGTH_SHORT).show()
+            } else {
+                attemptCloudIpRecovery()
+                startCameraStream()
+                Toast.makeText(ctx, "Retrying camera stream…", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -539,13 +561,29 @@ class MonitorFragment : Fragment() {
     private fun resetTargetChicken() {
         val ctx = context ?: return
         binding.ivDetectionOverlay.clear()
-        val baseUrl = ServerPreferences.getBaseUrl(ctx)
-        val url = "$baseUrl/reset_ids"
         viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
+            var httpOk = false
             try {
-                val req = Request.Builder().url(url).build()
-                httpClient.newCall(req).execute().close()
+                val req = AiServerClient.newRequest(ctx, "/reset_ids")
+                val resp = httpClient.newCall(req).execute()
+                httpOk = resp.isSuccessful
+                resp.close()
             } catch (_: Exception) {
+            }
+            if (!httpOk) {
+                try {
+                    FirebaseConfig.database()
+                        .getReference("system_control")
+                        .child("commands")
+                        .child("reset_ids")
+                        .setValue(
+                            mapOf(
+                                "action" to "reset_ids",
+                                "timestamp" to System.currentTimeMillis()
+                            )
+                        )
+                } catch (_: Exception) {
+                }
             }
         }
         Toast.makeText(ctx, "Target reset • Observing new chicken", Toast.LENGTH_SHORT).show()
@@ -580,34 +618,44 @@ class MonitorFragment : Fragment() {
 
     private fun startCameraStream() {
         stopCameraStream()
+        val ctx = context ?: return
         // Only the active barn's assigned camera can stream.
-        val activeZone = FarmZoneManager.getActiveZone(requireContext())
+        val activeZone = FarmZoneManager.getActiveZone(ctx)
         if (!activeZone.hasCamera) {
             isStreamReceivingFrames = false
             binding.ivMonitorStream.visibility = View.GONE
-                        setActiveCameraLabel(false)
+            setActiveCameraLabel(false)
             updateActiveZoneCard()
             return
         }
+        // Always keep lightweight /status telemetry polling running even if remote live video is paused.
+        startStatusPolling(ctx)
+
         // Until a real JPEG frame arrives, the camera is not live.
         isStreamReceivingFrames = false
         if (_binding != null) {
-                        setActiveCameraLabel(false)
+            setActiveCameraLabel(false)
             updateActiveZoneCard()
         }
-        val baseUrl = ServerPreferences.getBaseUrl(requireContext())
 
-        // 1. High-Performance Frame Poller (Zero-lag real-time camera stream)
+        val remoteOnDemand = (ServerPreferences.isRemoteMode(ctx) || ServerPreferences.isMeteredConnection(ctx)) &&
+            ServerPreferences.isRemoteOnDemandEnabled(ctx)
+        if (remoteOnDemand && !userRequestedRemoteStream) {
+            binding.ivDetectionOverlay.clear()
+            return
+        }
+
+        val lowBandwidth = ServerPreferences.shouldUseLowBandwidthStream(ctx)
+        val framePath = if (lowBandwidth) "/raw_frame.jpg?w=480&q=45" else "/raw_frame.jpg"
+        val frameDelayMs = if (lowBandwidth) 160L else 30L
+
+        // 1. High-Performance Frame Poller (Zero-lag real-time camera stream on LAN, Eco 480p when remote)
         // Both modes use the clean stream: Detection mode draws AI boxes as a
         // client-side overlay, so the video never drops to inference frame rate.
         streamJob = viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
-            val request = Request.Builder()
-                .url("$baseUrl/raw_frame.jpg")
-                .header("Cache-Control", "no-cache")
-                .build()
-//
-//
-//
+            val request = AiServerClient.newRequest(ctx, framePath) {
+                header("Cache-Control", "no-cache")
+            }
             val decodeOptions = BitmapFactory.Options().apply {
                 inPreferredConfig = Bitmap.Config.RGB_565 // 50% faster decode, half memory allocation
             }
@@ -667,21 +715,27 @@ class MonitorFragment : Fragment() {
                         showOfflineUi()
                     }
                 }
-                // Fixed 30ms cadence matching 30 FPS camera hardware: prevents TCP socket backlog and eliminates lag!
-                delay(30)
+                val waitMs = if (consecutiveErrors > 0) {
+                    minOf(3000L, frameDelayMs * consecutiveErrors)
+                } else {
+                    frameDelayMs
+                }
+                delay(waitMs)
             }
         }
 
         // 2. Detection Box Overlay Poller (Detection mode only)
         if (currentFeedMode == VideoFeedMode.DETECTION) {
-            startDetectionOverlayPolling(baseUrl)
+            startDetectionOverlayPolling(ctx)
         } else {
             binding.ivDetectionOverlay.clear()
         }
+    }
 
-        // 3. Status Poller
+    private fun startStatusPolling(ctx: Context) {
+        statusJob?.cancel()
         statusJob = viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
-            val request = Request.Builder().url("$baseUrl/status").build()
+            val request = AiServerClient.newRequest(ctx, "/status")
             while (isActive) {
                 try {
                     val response = httpClient.newCall(request).execute()
@@ -711,10 +765,10 @@ class MonitorFragment : Fragment() {
                                         }
                                     )
 
-                                    val ctx = context
+                                    val currentCtx = context
                                     if (status.paused == true) {
-                                        if (ctx != null && CheckupSessionManager.isSessionActive(ctx)) {
-                                            finishAndStoreMonitoringSession(ctx)
+                                        if (currentCtx != null && CheckupSessionManager.isSessionActive(currentCtx)) {
+                                            finishAndStoreMonitoringSession(currentCtx)
                                         } else {
                                             updateSessionUI(isMonitoring = false)
                                         }
@@ -753,7 +807,7 @@ class MonitorFragment : Fragment() {
                                     }
 
                                     // Synchronize the single active-zone card.
-                                    if (isStreamReceivingFrames) {
+                                    if (isStreamReceivingFrames || isConnected) {
                                         binding.tvZoneBirdsVal.text = count.toString()
                                     }
 
@@ -817,13 +871,12 @@ class MonitorFragment : Fragment() {
         }
     }
 
-    private fun startDetectionOverlayPolling(baseUrl: String) {
+    private fun startDetectionOverlayPolling(ctx: Context) {
         detectionsJob?.cancel()
         lastOverlayGeneration = -1L
-        val request = Request.Builder()
-            .url("$baseUrl/detections")
-            .header("Cache-Control", "no-cache")
-            .build()
+        val request = AiServerClient.newRequest(ctx, "/detections") {
+            header("Cache-Control", "no-cache")
+        }
 
         detectionsJob = viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
             while (isActive) {
@@ -855,8 +908,8 @@ class MonitorFragment : Fragment() {
                 } catch (_: Exception) {
                     // Overlay failures must never interrupt the video preview.
                 }
-                // High-speed 60 FPS polling matches real-time detector output for zero-latency overlay tracking
-                delay(16)
+                // Match DETECTION_MAX_RATE_HZ (~12 Hz); DetectionOverlayView interpolates smoothly at 60 FPS between updates
+                delay(85)
             }
         }
     }

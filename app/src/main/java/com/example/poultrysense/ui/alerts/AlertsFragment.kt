@@ -123,6 +123,7 @@ class AlertsFragment : Fragment() {
                             ?: 0
                         val behavior = verdict["behavior"]?.toString().orEmpty()
                         val timestamp = verdict["timestamp"]?.toString().orEmpty()
+                        val snapshotB64 = verdict["snapshot_b64"]?.toString()?.takeIf { it.isNotBlank() }
                         val tag = ChickenTagHelper.getTagInfo(cid)
                         val isHealthyText = summary.contains("no signs of illness", ignoreCase = true) ||
                             summary.contains("rather than pathological", ignoreCase = true) ||
@@ -171,7 +172,8 @@ class AlertsFragment : Fragment() {
                                 tagColorHex = tag.colorHex,
                                 tagNumber = tag.tagNumber,
                                 isHistorical = false,
-                                scanId = null
+                                scanId = null,
+                                snapshotB64 = snapshotB64
                             )
                         )
                     }

@@ -32,17 +32,42 @@ def get_local_ip():
     return ip
 
 
+def get_tailscale_ip():
+    env_ts = os.environ.get("POULTRYSENSE_TAILSCALE_IP", "").strip()
+    if env_ts:
+        return env_ts
+    try:
+        res = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=1.5)
+        if res.returncode == 0:
+            for line in res.stdout.splitlines():
+                candidate = line.strip()
+                parts = candidate.split(".")
+                if len(parts) == 4 and int(parts[0]) == 100 and (64 <= int(parts[1]) <= 127):
+                    return candidate
+    except Exception:
+        pass
+    return None
+
+
 def update_cloud_ip_registry(status="idle"):
     try:
         local_ip = get_local_ip()
+        ts_ip = get_tailscale_ip()
+        remote_url = os.environ.get("POULTRYSENSE_REMOTE_URL", "").strip().rstrip("/") or ts_ip
+        payload = {
+            "ip": local_ip,
+            "lan_ip": local_ip,
+            "port": 5000,
+            "status": status,
+            "timestamp": int(time.time() * 1000)
+        }
+        if ts_ip:
+            payload["tailscale_ip"] = ts_ip
+        if remote_url:
+            payload["remote_url"] = remote_url
         requests.put(
             f"{FIREBASE_URL}/system_control/ai_server_ip.json",
-            json={
-                "ip": local_ip,
-                "port": 5000,
-                "status": status,
-                "timestamp": int(time.time() * 1000)
-            },
+            json=payload,
             timeout=3
         )
     except Exception:

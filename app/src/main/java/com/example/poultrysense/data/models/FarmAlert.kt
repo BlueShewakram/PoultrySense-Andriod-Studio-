@@ -23,5 +23,7 @@ data class FarmAlert(
     /** True for alerts reconstructed from a completed scan (read-only history). */
     val isHistorical: Boolean = false,
     /** Completed scan this alert belongs to, if any. */
-    val scanId: String? = null
+    val scanId: String? = null,
+    /** Optional base64 JPEG data URI snapshot attached by the Edge server when flagged. */
+    val snapshotB64: String? = null
 )

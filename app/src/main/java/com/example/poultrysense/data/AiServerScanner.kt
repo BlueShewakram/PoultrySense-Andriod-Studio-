@@ -24,9 +24,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 object AiServerScanner {
 
+    data class CloudEndpoints(
+        val lanIp: String?,
+        val remoteUrl: String?
+    )
+
     private val fastHttpClient = OkHttpClient.Builder()
-        .connectTimeout(1500, TimeUnit.MILLISECONDS)
-        .readTimeout(1500, TimeUnit.MILLISECONDS)
+        .connectTimeout(1800, TimeUnit.MILLISECONDS)
+        .readTimeout(2000, TimeUnit.MILLISECONDS)
         .dispatcher(Dispatcher().apply {
             maxRequests = 128
             maxRequestsPerHost = 64
@@ -34,9 +39,9 @@ object AiServerScanner {
         .build()
 
     /**
-     * One-Tap Auto-Discovery for PoultrySense AI Hub.
-     * Uses a multi-stage approach (UDP Broadcast -> Gateway Check -> Subnet Sweep)
-     * so normal users never need to know or type an IP address.
+     * Hybrid Auto-Discovery for PoultrySense AI Hub:
+     * Tries local Wi-Fi first (Saved Endpoint -> Cloud LAN IP -> UDP Beacon -> Gateway -> Subnet Sweep),
+     * then automatically falls back to the registered Remote Endpoint (Tailscale IP / HTTPS Tunnel).
      */
     suspend fun discoverServer(
         context: Context,
@@ -53,23 +58,30 @@ object AiServerScanner {
             }
         }
 
-        // ─── STAGE 1: Saved IP Check (Fast Reconnect < 200ms) ──────────
-        val savedIp = ServerPreferences.getIp(context).trim()
-        if (savedIp.isNotEmpty()) {
-            notifyProgress("Checking previous connection ($savedIp)...")
-            if (verifyServer(savedIp)) {
-                return@withContext savedIp
+        val apiToken = ServerPreferences.getApiToken(context)
+
+        // ─── STAGE 1: Saved Endpoint Check ──────────
+        val savedEndpoint = ServerPreferences.getIp(context).trim()
+        if (savedEndpoint.isNotEmpty()) {
+            notifyProgress("Checking previous connection ($savedEndpoint)...")
+            if (verifyServer(savedEndpoint, apiToken)) {
+                ServerPreferences.saveIp(context, savedEndpoint)
+                return@withContext savedEndpoint
             }
         }
 
-        // ─── STAGE 2: Firebase Cloud Registry (Instant Cross-Modem Discovery) ───
+        // ─── STAGE 2: Fetch Cloud Registry (LAN IP + Remote URL/Tailscale) ───
         notifyProgress("Checking Firebase Cloud registry for Edge PC...")
-        val cloudIp = fetchCloudServerIp()
-        if (!cloudIp.isNullOrBlank()) {
-            notifyProgress("Detected Edge PC ($cloudIp) in Cloud! Verifying...")
-            if (verifyServer(cloudIp)) {
-                ServerPreferences.saveIp(context, cloudIp)
-                return@withContext cloudIp
+        val cloud = fetchCloudEndpoints()
+        if (cloud != null) {
+            ServerPreferences.saveCloudEndpoints(context, cloud.lanIp, cloud.remoteUrl)
+            val cloudLan = cloud.lanIp
+            if (!cloudLan.isNullOrBlank()) {
+                notifyProgress("Testing Edge PC on local Wi-Fi ($cloudLan)...")
+                if (verifyServer(cloudLan, apiToken)) {
+                    ServerPreferences.saveIp(context, cloudLan, isRemoteOverride = false)
+                    return@withContext cloudLan
+                }
             }
         }
 
@@ -83,42 +95,48 @@ object AiServerScanner {
         }
 
         val udpResult = tryUdpDiscovery(context, subnetPrefix)
-        if (udpResult != null && verifyServer(udpResult)) {
-            ServerPreferences.saveIp(context, udpResult)
+        if (udpResult != null && verifyServer(udpResult, apiToken)) {
+            ServerPreferences.saveIp(context, udpResult, isRemoteOverride = false)
             return@withContext udpResult
         }
 
         // ─── STAGE 4: Default Gateway Check (Hotspot / PC Gateway) ─
         notifyProgress("Checking router / hotspot gateway...")
         val gatewayIp = getGatewayIp(context)
-        if (gatewayIp != null && verifyServer(gatewayIp)) {
-            ServerPreferences.saveIp(context, gatewayIp)
+        if (gatewayIp != null && verifyServer(gatewayIp, apiToken)) {
+            ServerPreferences.saveIp(context, gatewayIp, isRemoteOverride = false)
             return@withContext gatewayIp
         }
 
         // ─── STAGE 5: Fast Concurrent Subnet Sweep ───────────────────────
         if (subnetPrefix != null) {
             notifyProgress("Scanning subnet ${subnetPrefix}x for AI Hub...")
-            val sweepResult = sweepSubnet(subnetPrefix)
+            val sweepResult = sweepSubnet(subnetPrefix, apiToken)
             if (sweepResult != null) {
-                ServerPreferences.saveIp(context, sweepResult)
+                ServerPreferences.saveIp(context, sweepResult, isRemoteOverride = false)
                 return@withContext sweepResult
             }
         }
 
-        // If local probes failed but Cloud IP was known, save it as best candidate
-        if (!cloudIp.isNullOrBlank()) {
-            ServerPreferences.saveIp(context, cloudIp)
-            return@withContext cloudIp
+        // ─── STAGE 6: Hybrid Remote Fallback (Tailscale / HTTPS Tunnel) ───────
+        val remoteCandidate = cloud?.remoteUrl?.takeIf { it.isNotBlank() }
+            ?: ServerPreferences.getRemoteUrl(context).takeIf { it.isNotBlank() }
+        if (!remoteCandidate.isNullOrBlank()) {
+            notifyProgress("Trying remote endpoint ($remoteCandidate)...")
+            if (verifyServer(remoteCandidate, apiToken)) {
+                ServerPreferences.saveIp(context, remoteCandidate, isRemoteOverride = true)
+                return@withContext remoteCandidate
+            }
         }
 
+        // Never overwrite active config with an unverified unreachable LAN IP.
         null
     }
 
     /**
-     * Fetches the Edge PC's active IP address reported to Firebase Realtime Database.
+     * Fetches both LAN IP and remote endpoint (Tailscale IP / Tunnel URL) from Firebase RTDB.
      */
-    suspend fun fetchCloudServerIp(): String? = withContext(Dispatchers.IO) {
+    suspend fun fetchCloudEndpoints(): CloudEndpoints? = withContext(Dispatchers.IO) {
         try {
             val snapshot = withTimeoutOrNull(2500L) {
                 FirebaseConfig.database()
@@ -130,13 +148,27 @@ object AiServerScanner {
 
             if (!snapshot.exists()) return@withContext null
             when (val value = snapshot.value) {
-                is String -> value.trim()
-                is Map<*, *> -> (value["ip"] as? String)?.trim()
+                is String -> CloudEndpoints(lanIp = value.trim().ifEmpty { null }, remoteUrl = null)
+                is Map<*, *> -> {
+                    val lan = ((value["lan_ip"] as? String) ?: (value["ip"] as? String))?.trim()?.ifEmpty { null }
+                    val remote = ((value["remote_url"] as? String) ?: (value["tailscale_ip"] as? String))
+                        ?.trim()
+                        ?.ifEmpty { null }
+                    CloudEndpoints(lanIp = lan, remoteUrl = remote)
+                }
                 else -> null
             }
         } catch (_: Exception) {
             null
         }
+    }
+
+    /**
+     * Backward-compatible helper returning the best reachable candidate reported in Firebase.
+     */
+    suspend fun fetchCloudServerIp(): String? {
+        val endpoints = fetchCloudEndpoints() ?: return null
+        return endpoints.lanIp ?: endpoints.remoteUrl
     }
 
     /**
@@ -210,17 +242,19 @@ object AiServerScanner {
     }
 
     /**
-     * Checks if the IP is running PoultrySense AI by hitting /status or /api/discover.
+     * Checks if an endpoint (LAN IP, Tailscale IP, host:port, or https:// URL) is running PoultrySense AI.
      */
-    fun verifyServer(ip: String): Boolean {
-        // Quick TCP port check first to prevent slow HTTP timeouts
-        if (!isPortOpen(ip, 5000, 600)) {
-            return false
-        }
+    fun verifyServer(endpoint: String, apiToken: String = ""): Boolean {
+        val clean = endpoint.trim()
+        if (clean.isEmpty()) return false
         return try {
-            val url = "http://$ip:5000/status"
-            val request = Request.Builder().url(url).build()
-            fastHttpClient.newCall(request).execute().use { response ->
+            val baseUrl = ServerPreferences.toBaseUrl(clean)
+            val builder = Request.Builder().url("$baseUrl/status")
+            if (apiToken.isNotBlank()) {
+                builder.header("X-API-Key", apiToken)
+                builder.header("Authorization", "Bearer $apiToken")
+            }
+            fastHttpClient.newCall(builder.build()).execute().use { response ->
                 response.isSuccessful
             }
         } catch (_: Exception) {
@@ -229,7 +263,7 @@ object AiServerScanner {
     }
 
     /**
-     * Ultra-fast TCP socket connect probe.
+     * Ultra-fast TCP socket connect probe (for rapid /24 LAN sweeps).
      */
     private fun isPortOpen(ip: String, port: Int, timeoutMs: Int): Boolean {
         return try {
@@ -295,7 +329,7 @@ object AiServerScanner {
     /**
      * Parallel async sweep across host numbers 1..254 using fast TCP socket probes.
      */
-    private suspend fun sweepSubnet(prefix: String): String? = coroutineScope {
+    private suspend fun sweepSubnet(prefix: String, apiToken: String = ""): String? = coroutineScope {
         val foundIp = java.util.concurrent.atomic.AtomicReference<String?>(null)
         val stopFlag = AtomicBoolean(false)
 
@@ -304,7 +338,7 @@ object AiServerScanner {
                 if (stopFlag.get()) return@async null
                 val candidateIp = "$prefix$hostNum"
                 if (isPortOpen(candidateIp, 5000, 350)) {
-                    if (verifyServer(candidateIp)) {
+                    if (verifyServer(candidateIp, apiToken)) {
                         stopFlag.set(true)
                         foundIp.set(candidateIp)
                         candidateIp

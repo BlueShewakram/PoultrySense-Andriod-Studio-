@@ -136,6 +136,27 @@
                 android:textSize="10.5sp"
                 tools:text="Oct 28, 2026 • 09:45 PM" />
 
+            <!-- Optional Flagged Bird Snapshot (remote visual confirmation) -->
+            <com.google.android.material.card.MaterialCardView
+                android:id="@+id/cardAlertSnapshot"
+                android:layout_width="match_parent"
+                android:layout_height="136dp"
+                android:layout_marginTop="8dp"
+                android:visibility="gone"
+                app:cardBackgroundColor="#0F172A"
+                app:cardCornerRadius="12dp"
+                app:cardElevation="0dp"
+                app:strokeColor="#E2E8F0"
+                app:strokeWidth="1dp">
+
+                <ImageView
+                    android:id="@+id/ivAlertSnapshot"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:scaleType="centerCrop"
+                    tools:ignore="ContentDescription" />
+            </com.google.android.material.card.MaterialCardView>
+
             <!-- Row 4: Location & One-Tap Resolution Action Row -->
             <LinearLayout
                 android:layout_width="match_parent"

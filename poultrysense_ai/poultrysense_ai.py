@@ -21,6 +21,7 @@ import sys
 import socket
 import queue
 import base64
+import hmac
 import logging
 import re
 import shutil
@@ -187,6 +188,10 @@ FIREBASE_DATABASE_URL = os.environ.get(
     "FIREBASE_DATABASE_URL",
     "https://poultrysense-app-default-rtdb.asia-southeast1.firebasedatabase.app"
 ).rstrip("/")
+
+# Optional remote access / security configuration
+POULTRYSENSE_API_TOKEN = os.environ.get("POULTRYSENSE_API_TOKEN", "").strip()
+POULTRYSENSE_REMOTE_URL = os.environ.get("POULTRYSENSE_REMOTE_URL", "").strip().rstrip("/")
 
 # --- Gemini Alert Cooldown Configuration ---
 # Each chicken owns its own cooldown window (default 900 s = 15 min), so one
@@ -787,6 +792,26 @@ def scan_stop(barn_name=""):
     print(f"[SCAN] Day {day_number} Complete ({day_verdict}) — {total} birds, {warnings} warnings, {alerts} alerts, "
           f"video={rel_vid_path or 'none'}")
     return summary
+
+
+def encode_alert_snapshot_b64(snapshot_path, max_width=320, quality=55):
+    """Encodes a compact JPEG thumbnail as a base64 data URI for remote alert cards."""
+    if not snapshot_path or not os.path.exists(snapshot_path):
+        return None
+    try:
+        img = cv2.imread(snapshot_path)
+        if img is None or img.size == 0:
+            return None
+        h, w = img.shape[:2]
+        if w > max_width and max_width > 0:
+            new_h = max(1, int(round(h * (max_width / float(w)))))
+            img = cv2.resize(img, (max_width, new_h), interpolation=cv2.INTER_AREA)
+        ok, buf = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, int(quality)])
+        if not ok:
+            return None
+        return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
+    except Exception:
+        return None
 
 
 def sync_verdict_to_firebase(verdict_obj):
@@ -1672,6 +1697,9 @@ class GeminiVerdictEngine:
             if v_tier == "Normal" or verdict_severity == "Low":
                 self.active_alerts.pop(track_id, None)
             else:
+                snap_b64 = encode_alert_snapshot_b64(snapshot_path)
+                if snap_b64:
+                    alert_obj["snapshot_b64"] = snap_b64
                 self.active_alerts[track_id] = alert_obj
 
             # 1. Save Gemini's JSON diagnostic verdict directly to Firebase Realtime Database
@@ -3691,6 +3719,52 @@ def draw_hud_box(img, pt1, pt2, color, thickness=2, line_len=16):
 flask_app = Flask(__name__)
 
 
+@flask_app.before_request
+def _verify_optional_api_token():
+    """Enforce bearer / X-API-Key authentication whenever POULTRYSENSE_API_TOKEN is configured."""
+    if not POULTRYSENSE_API_TOKEN:
+        return None
+    if request.path in ('/', '/api/discover'):
+        return None
+    supplied = (request.headers.get('X-API-Key') or '').strip()
+    if not supplied:
+        auth_header = (request.headers.get('Authorization') or '').strip()
+        if auth_header.lower().startswith('bearer '):
+            supplied = auth_header[7:].strip()
+    if not supplied:
+        supplied = (request.args.get('token') or '').strip()
+    if not supplied or not hmac.compare_digest(supplied, POULTRYSENSE_API_TOKEN):
+        return jsonify({"status": "unauthorized", "error": "Invalid or missing API token"}), 401
+    return None
+
+
+def _encode_frame_for_query(target_bytes):
+    """Optionally downscale & recompress a JPEG snapshot when ?w= or ?q= is requested."""
+    raw_w = request.args.get('w') or request.args.get('width')
+    raw_q = request.args.get('q') or request.args.get('quality')
+    if not raw_w and not raw_q:
+        return target_bytes
+    try:
+        target_w = int(raw_w) if raw_w else 0
+        target_q = int(raw_q) if raw_q else STREAM_JPEG_QUALITY
+        target_w = max(160, min(1920, target_w)) if target_w > 0 else 0
+        target_q = max(20, min(95, target_q))
+        arr = np.frombuffer(target_bytes, dtype=np.uint8)
+        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if img is None:
+            return target_bytes
+        h, w = img.shape[:2]
+        if target_w > 0 and w > target_w:
+            new_h = max(1, int(round(h * (target_w / float(w)))))
+            img = cv2.resize(img, (target_w, new_h), interpolation=cv2.INTER_AREA)
+        ok, buf = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, target_q])
+        if ok:
+            return buf.tobytes()
+    except Exception:
+        pass
+    return target_bytes
+
+
 @flask_app.route('/video_feed')
 def video_feed():
     mode = request.args.get('mode', 'annotated').lower()
@@ -3725,25 +3799,25 @@ def raw_video_feed():
 
 @flask_app.route('/frame.jpg')
 def frame_jpg():
-    """Single JPEG snapshot endpoint. Supports ?mode=raw or ?mode=annotated."""
+    """Single JPEG snapshot endpoint. Supports ?mode=raw|annotated and optional ?w=<px>&q=<quality>."""
     mode = request.args.get('mode', 'annotated').lower()
     with frame_lock:
         target_bytes = latest_raw_jpeg_bytes if mode == 'raw' else latest_jpeg_bytes
         if target_bytes is None:
             target_bytes = latest_jpeg_bytes or latest_raw_jpeg_bytes
-        if target_bytes is None:
-            return "No frame available", 404
-        return Response(target_bytes, mimetype='image/jpeg')
+    if target_bytes is None:
+        return "No frame available", 404
+    return Response(_encode_frame_for_query(target_bytes), mimetype='image/jpeg')
 
 
 @flask_app.route('/raw_frame.jpg')
 def raw_frame_jpg():
-    """Single clean raw camera frame without boxes (high-FPS, zero lag)."""
+    """Single clean raw camera frame without boxes. Supports optional ?w=<px>&q=<quality> for remote mode."""
     with frame_lock:
         target_bytes = latest_raw_jpeg_bytes
-        if target_bytes is None:
-            return "No frame available", 404
-        return Response(target_bytes, mimetype='image/jpeg')
+    if target_bytes is None:
+        return "No frame available", 404
+    return Response(_encode_frame_for_query(target_bytes), mimetype='image/jpeg')
 
 
 @flask_app.route('/flagged_chicken.jpg')
@@ -3884,7 +3958,7 @@ def api_discover():
     })
 
 
-@flask_app.route('/power/shutdown', methods=['GET', 'POST'])
+@flask_app.route('/power/shutdown', methods=['POST'])
 def power_shutdown():
     """Remote desktop computer shutdown endpoint triggered by PoultrySense app."""
     print("[POWER] Remote shutdown signal received from PoultrySense App!")
@@ -5854,18 +5928,78 @@ def get_local_ip():
     return ip
 
 
+_cached_tailscale_ip = None
+_cached_tailscale_checked_at = 0.0
+
+
+def get_tailscale_ip():
+    """Detects a Tailscale 100.64.0.0/10 IPv4 address if Tailscale is active on this PC."""
+    global _cached_tailscale_ip, _cached_tailscale_checked_at
+    env_ts = os.environ.get("POULTRYSENSE_TAILSCALE_IP", "").strip()
+    if env_ts:
+        return env_ts
+
+    now = time.time()
+    if now - _cached_tailscale_checked_at < 60.0:
+        return _cached_tailscale_ip
+    _cached_tailscale_checked_at = now
+
+    def _is_cgnat(ip_str):
+        try:
+            parts = ip_str.split(".")
+            return len(parts) == 4 and int(parts[0]) == 100 and (64 <= int(parts[1]) <= 127)
+        except Exception:
+            return False
+
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            candidate = info[4][0]
+            if _is_cgnat(candidate):
+                _cached_tailscale_ip = candidate
+                return candidate
+    except Exception:
+        pass
+
+    try:
+        res = subprocess.run(
+            ["tailscale", "ip", "-4"],
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+        )
+        if res.returncode == 0:
+            for line in res.stdout.splitlines():
+                candidate = line.strip()
+                if _is_cgnat(candidate):
+                    _cached_tailscale_ip = candidate
+                    return candidate
+    except Exception:
+        pass
+
+    _cached_tailscale_ip = None
+    return None
+
+
 def publish_cloud_server_ip(status="online"):
-    """Publishes current local IP to Firebase so the Android app can auto-connect without typing."""
+    """Publishes current LAN & optional Remote endpoints to Firebase so the Android app can auto-connect anywhere."""
     try:
         local_ip = get_local_ip()
+        ts_ip = get_tailscale_ip()
+        remote_url = POULTRYSENSE_REMOTE_URL or ts_ip
+        payload = {
+            "ip": local_ip,
+            "lan_ip": local_ip,
+            "port": 5000,
+            "status": status,
+            "timestamp": int(time.time() * 1000)
+        }
+        if ts_ip:
+            payload["tailscale_ip"] = ts_ip
+        if remote_url:
+            payload["remote_url"] = remote_url
         requests.put(
             f"{FIREBASE_DATABASE_URL}/system_control/ai_server_ip.json",
-            json={
-                "ip": local_ip,
-                "port": 5000,
-                "status": status,
-                "timestamp": int(time.time() * 1000)
-            },
+            json=payload,
             timeout=3
         )
     except Exception:
@@ -6002,17 +6136,62 @@ def main():
                             publish_cloud_server_ip("online")
                             print("[AI TOGGLE] Resumed via Firebase.")
 
-                # Check if app switched the active monitoring camera
+                # Check if app switched the active monitoring camera (only for hardware camera indices, not video files)
                 try:
                     cam_resp = _r.get(f"{FIREBASE_DATABASE_URL}/system_control/active_camera.json", timeout=3)
                     if cam_resp.status_code == 200:
                         c_val = cam_resp.json()
                         if c_val is not None:
                             c_idx = int(c_val)
-                            if active_cam and active_cam.index != c_idx and c_idx >= 0:
+                            if active_cam and isinstance(active_cam.index, int) and active_cam.index != c_idx and c_idx >= 0:
                                 print(f"[AI CAMERA] Active monitoring camera switched to index {c_idx} via Firebase.")
                                 if active_cam.switch_camera(c_idx):
                                     reset_all_tracking_state()
+                except Exception:
+                    pass
+
+                # Poll remote command queue (scan_start, scan_stop, reset_ids, shutdown) with 45s TTL
+                try:
+                    cmd_resp = _r.get(f"{FIREBASE_DATABASE_URL}/system_control/commands.json", timeout=3)
+                    if cmd_resp.status_code == 200:
+                        cmds = cmd_resp.json()
+                        if isinstance(cmds, dict):
+                            now_ms = int(time.time() * 1000)
+                            for cmd_key, cmd_data in cmds.items():
+                                if not isinstance(cmd_data, dict):
+                                    continue
+                                ts_val = cmd_data.get("timestamp", 0)
+                                try:
+                                    ts_ms = int(ts_val)
+                                    if ts_ms < 10_000_000_000:
+                                        ts_ms *= 1000
+                                except Exception:
+                                    ts_ms = 0
+                                # Consume / clear the command node immediately so it never replays on reboot
+                                try:
+                                    _r.delete(f"{FIREBASE_DATABASE_URL}/system_control/commands/{cmd_key}.json", timeout=2)
+                                except Exception:
+                                    pass
+                                age_ms = now_ms - ts_ms
+                                if age_ms < -15000 or age_ms > 45000:
+                                    continue
+                                action = str(cmd_data.get("action") or cmd_key).strip().lower()
+                                if action == "scan_start":
+                                    scan_start()
+                                elif action == "scan_stop":
+                                    barn_name = str(cmd_data.get("barn_name") or "").strip()
+                                    scan_stop(barn_name)
+                                elif action == "reset_ids":
+                                    reset_all_tracking_state()
+                                elif action == "shutdown":
+                                    print("[POWER] Remote shutdown command received via Firebase queue!")
+                                    def _exec_fb_shutdown():
+                                        time.sleep(1)
+                                        if sys.platform.startswith('win'):
+                                            os.system('shutdown /s /t 5 /c "PoultrySense Remote Shutdown"')
+                                        else:
+                                            os.system('shutdown -h +1 "PoultrySense Remote Shutdown"')
+                                    threading.Thread(target=_exec_fb_shutdown, daemon=True).start()
                 except Exception:
                     pass
             except Exception:
@@ -6023,10 +6202,16 @@ def main():
     fb_toggle_thread.start()
 
     local_ip = get_local_ip()
+    ts_ip = get_tailscale_ip()
+    remote_endpoint = POULTRYSENSE_REMOTE_URL or ts_ip
     publish_cloud_server_ip("online")
     print("=" * 65, flush=True)
     print("  POULTRYSENSE AI VISION HUB RUNNING", flush=True)
     print(f"  Edge PC Local LAN IP: {local_ip}", flush=True)
+    if remote_endpoint:
+        print(f"  Remote Endpoint:      {remote_endpoint}", flush=True)
+    if POULTRYSENSE_API_TOKEN:
+        print("  API Token Auth:       ENABLED", flush=True)
     print(f"  Live Stream Web URL:  http://{local_ip}:5000", flush=True)
     print(f"  Android App Connect:  Connect to {local_ip} (or tap Auto-Scan)", flush=True)
     print("=" * 65, flush=True)
