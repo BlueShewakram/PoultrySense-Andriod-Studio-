@@ -81,11 +81,19 @@ object AiServerScanner {
         if (cloud != null) {
             ServerPreferences.saveCloudEndpoints(context, cloud.lanIp, cloud.remoteUrl)
             val cloudLan = cloud.lanIp
-            if (!cloudLan.isNullOrBlank()) {
+            if (!cloudLan.isNullOrBlank() && cloudLan != savedEndpoint) {
                 notifyProgress("Testing Edge PC on local Wi-Fi ($cloudLan)...")
                 if (verifyServer(cloudLan, apiToken)) {
                     ServerPreferences.saveIp(context, cloudLan, isRemoteOverride = false)
                     return@withContext cloudLan
+                }
+            }
+            val cloudRemote = cloud.remoteUrl
+            if (!cloudRemote.isNullOrBlank() && cloudRemote != savedEndpoint) {
+                notifyProgress("Testing Tailscale / Remote Hub ($cloudRemote)...")
+                if (verifyServer(cloudRemote, apiToken)) {
+                    ServerPreferences.saveIp(context, cloudRemote, isRemoteOverride = true)
+                    return@withContext cloudRemote
                 }
             }
         }
@@ -113,8 +121,8 @@ object AiServerScanner {
             return@withContext gatewayIp
         }
 
-        // ─── STAGE 5: Fast Concurrent Subnet Sweep ───────────────────────
-        if (subnetPrefix != null) {
+        // ─── STAGE 5: Fast Concurrent Subnet Sweep (skip Tailscale 100.x CGNAT) ───
+        if (subnetPrefix != null && !subnetPrefix.startsWith("100.")) {
             notifyProgress("Scanning subnet ${subnetPrefix}x for AI Hub...")
             val sweepResult = sweepSubnet(subnetPrefix, apiToken)
             if (sweepResult != null) {
@@ -143,7 +151,7 @@ object AiServerScanner {
      */
     suspend fun fetchCloudEndpoints(): CloudEndpoints? = withContext(Dispatchers.IO) {
         try {
-            val snapshot = withTimeoutOrNull(2500L) {
+            val snapshot = withTimeoutOrNull(5000L) {
                 FirebaseConfig.database()
                     .getReference("system_control")
                     .child("ai_server_ip")

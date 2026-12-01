@@ -1693,7 +1693,8 @@ class MonitorFragment : Fragment() {
                 binding.btnMascotAutoDetect.isEnabled = true
 
                 if (discoveredIp != null) {
-                    ServerPreferences.saveIp(ctx, discoveredIp)
+                    val isRemote = discoveredIp.startsWith("100.") || discoveredIp.startsWith("http", ignoreCase = true)
+                    ServerPreferences.saveIp(ctx, discoveredIp, isRemoteOverride = isRemote)
                     binding.tvMascotTitle.text = "Found AI Hub"
                     binding.tvMascotMessage.text = "Connected to $discoveredIp! Resuming camera stream..."
                     Toast.makeText(ctx, "Connected to AI Hub: $discoveredIp", Toast.LENGTH_SHORT).show()
