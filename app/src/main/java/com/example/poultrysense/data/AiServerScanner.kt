@@ -65,18 +65,21 @@ object AiServerScanner {
 
         val apiToken = ServerPreferences.getApiToken(context)
 
-        // ─── STAGE 1: Saved Endpoint Check ──────────
+        fun isRemoteEndpoint(ep: String): Boolean =
+            ep.startsWith("100.") || ep.startsWith("https://", ignoreCase = true) || ep.startsWith("http://", ignoreCase = true)
+
+        // ─── STAGE 1: Saved Local LAN Endpoint Check (Priority #1) ──────────
         val savedEndpoint = ServerPreferences.getIp(context).trim()
-        if (savedEndpoint.isNotEmpty()) {
-            notifyProgress("Checking previous connection ($savedEndpoint)...")
+        if (savedEndpoint.isNotEmpty() && !isRemoteEndpoint(savedEndpoint)) {
+            notifyProgress("Checking local Wi-Fi connection ($savedEndpoint)...")
             if (verifyServer(savedEndpoint, apiToken)) {
-                ServerPreferences.saveIp(context, savedEndpoint)
+                ServerPreferences.saveIp(context, savedEndpoint, isRemoteOverride = false)
                 return@withContext savedEndpoint
             }
         }
 
-        // ─── STAGE 2: Fetch Cloud Registry (LAN IP + Remote URL/Tailscale) ───
-        notifyProgress("Checking Firebase Cloud registry for Edge PC...")
+        // ─── STAGE 2: Fetch Cloud Registry — Try Local LAN IP First ─────────
+        notifyProgress("Checking Firebase Cloud registry for local AI Hub...")
         val cloud = fetchCloudEndpoints()
         if (cloud != null) {
             ServerPreferences.saveCloudEndpoints(context, cloud.lanIp, cloud.remoteUrl)
@@ -86,14 +89,6 @@ object AiServerScanner {
                 if (verifyServer(cloudLan, apiToken)) {
                     ServerPreferences.saveIp(context, cloudLan, isRemoteOverride = false)
                     return@withContext cloudLan
-                }
-            }
-            val cloudRemote = cloud.remoteUrl
-            if (!cloudRemote.isNullOrBlank() && cloudRemote != savedEndpoint) {
-                notifyProgress("Testing Tailscale / Remote Hub ($cloudRemote)...")
-                if (verifyServer(cloudRemote, apiToken)) {
-                    ServerPreferences.saveIp(context, cloudRemote, isRemoteOverride = true)
-                    return@withContext cloudRemote
                 }
             }
         }
@@ -134,6 +129,7 @@ object AiServerScanner {
         // ─── STAGE 6: Hybrid Remote Fallback (Tailscale / HTTPS Tunnel) ───────
         val remoteCandidate = cloud?.remoteUrl?.takeIf { it.isNotBlank() }
             ?: ServerPreferences.getRemoteUrl(context).takeIf { it.isNotBlank() }
+            ?: savedEndpoint.takeIf { isRemoteEndpoint(it) }
         if (!remoteCandidate.isNullOrBlank()) {
             notifyProgress("Trying remote endpoint ($remoteCandidate)...")
             if (verifyServer(remoteCandidate, apiToken)) {
