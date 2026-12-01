@@ -185,10 +185,12 @@ class ProfileFragment : Fragment() {
                 val isServerOn = value.equals("on", ignoreCase = true)
                 isAiServerPaused = !isServerOn
                 if (!isSyncingPowerSwitch) {
-                    setSwitchWithoutTriggeringListener(
-                        isServerOn,
-                        if (isServerOn) "AI server running" else "AI server paused"
-                    )
+                    val statusLabel = when {
+                        !isAiHubOnline -> "AI server offline"
+                        isServerOn -> "AI server running"
+                        else -> "AI server paused"
+                    }
+                    setSwitchWithoutTriggeringListener(isAiHubOnline && isServerOn, statusLabel)
                 }
                 updateHardwareReadiness()
             }

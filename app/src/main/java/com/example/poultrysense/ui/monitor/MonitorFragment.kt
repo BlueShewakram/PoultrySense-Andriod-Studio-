@@ -657,7 +657,7 @@ class MonitorFragment : Fragment() {
         // client-side overlay, so the video never drops to inference frame rate.
         streamJob = viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
             val streamClient = httpClient.newBuilder()
-                .readTimeout(6000, TimeUnit.MILLISECONDS)
+                .readTimeout(10000, TimeUnit.MILLISECONDS)
                 .build()
             val request = AiServerClient.newRequest(ctx, mjpegPath) {
                 header("Cache-Control", "no-cache")
@@ -690,6 +690,12 @@ class MonitorFragment : Fragment() {
                                         inFrame = true
                                     }
                                 } else {
+                                    if (frameBuf.size() > 2_000_000) {
+                                        frameBuf.reset()
+                                        inFrame = false
+                                        prev = curr
+                                        continue
+                                    }
                                     frameBuf.write(curr)
                                     if (prev == 0xFF && curr == 0xD9) {
                                         inFrame = false
