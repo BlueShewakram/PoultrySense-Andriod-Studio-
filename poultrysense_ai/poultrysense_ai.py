@@ -2424,7 +2424,7 @@ def get_inference_backend():
     if forced in {"directml", "dml", "onnx", "amd"}:
         return "directml", "cpu", "onnx"
     if forced in {"openvino", "intel"}:
-        return "openvino", "intel:gpu", "openvino"
+        return "openvino", "xpu", "openvino"
     if forced in {"cpu"}:
         return "cpu", "cpu", "openvino"
 
@@ -2453,7 +2453,7 @@ def get_inference_backend():
         core = ov.Core()
         if "GPU" in core.available_devices:
             print("[AI ENGINE] Intel GPU detected! OpenVINO GPU active.")
-            return "openvino", "intel:gpu", "openvino"
+            return "openvino", "xpu", "openvino"
     except Exception:
         pass
 
