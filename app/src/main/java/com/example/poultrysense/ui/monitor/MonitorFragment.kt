@@ -1197,8 +1197,6 @@ class MonitorFragment : Fragment() {
             }
         }
 
-        val density = ctx.resources.displayMetrics.density
-
         fun refreshBatchModeUI() {
             val primaryColor = ContextCompat.getColor(ctx, R.color.primary)
             val textPrimary = ContextCompat.getColor(ctx, R.color.text_primary)
