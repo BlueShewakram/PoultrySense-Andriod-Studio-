@@ -3784,16 +3784,41 @@ def video_feed():
 
 @flask_app.route('/raw_video_feed')
 def raw_video_feed():
-    """Multipart MJPEG clean raw video stream (zero AI overlays, maximum 30 FPS)."""
+    """Multipart MJPEG clean raw video stream (zero AI overlays). Supports optional ?w=<px>&q=<quality>."""
+    w_param = request.args.get('w', '')
+    q_param = request.args.get('q', '')
+    has_eco = bool(w_param or q_param)
+    try:
+        target_w = max(160, min(1280, int(w_param))) if w_param else None
+    except ValueError:
+        target_w = None
+    try:
+        target_q = max(20, min(95, int(q_param))) if q_param else 45
+    except ValueError:
+        target_q = 45
+    sleep_sec = 0.045 if has_eco else 0.02
+
     def generate():
+        last_sent = None
         while True:
             with frame_lock:
                 frame_bytes = latest_raw_jpeg_bytes or latest_jpeg_bytes
-                if frame_bytes is None:
-                    time.sleep(0.01)
-                    continue
+            if frame_bytes is None or frame_bytes is last_sent:
+                time.sleep(0.01)
+                continue
+            last_sent = frame_bytes
+            if has_eco and (target_w is not None or q_param):
+                arr = np.frombuffer(frame_bytes, dtype=np.uint8)
+                img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+                if img is not None:
+                    if target_w and img.shape[1] > target_w:
+                        scale = target_w / float(img.shape[1])
+                        img = cv2.resize(img, (target_w, max(1, int(img.shape[0] * scale))), interpolation=cv2.INTER_AREA)
+                    ok, enc = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, target_q])
+                    if ok:
+                        frame_bytes = enc.tobytes()
             yield (b'--frame\r\nContent-Type: image/jpeg\r\n\r\n' + frame_bytes + b'\r\n')
-            time.sleep(0.02)
+            time.sleep(sleep_sec)
     return Response(generate(), mimetype='multipart/x-mixed-replace; boundary=frame')
 
 

@@ -650,18 +650,20 @@ class MonitorFragment : Fragment() {
         }
 
         val lowBandwidth = ServerPreferences.shouldUseLowBandwidthStream(ctx)
-        val framePath = if (lowBandwidth) "/raw_frame.jpg?w=360&q=38" else "/raw_frame.jpg"
-        val frameDelayMs = if (lowBandwidth) 20L else 16L
+        val mjpegPath = if (lowBandwidth) "/raw_video_feed?w=400&q=45" else "/raw_video_feed"
 
-        // 1. High-Performance Frame Poller (Zero-lag real-time camera stream on LAN, Eco 360p when remote)
+        // 1. Continuous MJPEG Streamer (Single open TCP stream — zero per-frame HTTP RTT!)
         // Both modes use the clean stream: Detection mode draws AI boxes as a
         // client-side overlay, so the video never drops to inference frame rate.
         streamJob = viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
-            val request = AiServerClient.newRequest(ctx, framePath) {
+            val streamClient = httpClient.newBuilder()
+                .readTimeout(6000, TimeUnit.MILLISECONDS)
+                .build()
+            val request = AiServerClient.newRequest(ctx, mjpegPath) {
                 header("Cache-Control", "no-cache")
             }
             val decodeOptions = BitmapFactory.Options().apply {
-                inPreferredConfig = Bitmap.Config.RGB_565 // 50% faster decode, half memory allocation
+                inPreferredConfig = Bitmap.Config.RGB_565
             }
             var lastFpsCalcTime = SystemClock.uptimeMillis()
             var clientRenderedFrames = 0
@@ -669,67 +671,81 @@ class MonitorFragment : Fragment() {
 
             while (isActive) {
                 try {
-                    httpClient.newCall(request).execute().use { response ->
-                        if (response.isSuccessful) {
-                            val bytes = response.body?.bytes()
-                            val bitmap = if (bytes != null && bytes.isNotEmpty()) {
-                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions)
-                            } else {
-                                null
-                            }
-                            if (bitmap != null) {
-                                withContext(Dispatchers.Main) {
-                                    if (_binding != null) {
-                                        val wasLive = isStreamReceivingFrames
-                                        isStreamReceivingFrames = true
-                                        consecutiveErrors = 0
-                                        binding.ivMonitorStream.visibility = View.VISIBLE
-                                        binding.ivMonitorStream.setImageBitmap(bitmap)
-                                        binding.layoutMonitorOffline.visibility = View.GONE
-                                        if (!wasLive) {
-                                            setActiveCameraLabel(true)
-                                            updateActiveZoneCard()
-                                            updateSessionUI()
-                                        }
-                                        binding.mascotPopupScanner.hideWhenSignalReceived()
-                                        if (binding.cardCuteMascotAlert.visibility == View.VISIBLE &&
-                                            binding.tvMascotTitle.text.contains("Offline", ignoreCase = true)
-                                        ) {
-                                            hideCuteMascotAlert()
-                                        }
+                    streamClient.newCall(request).execute().use { response ->
+                        val bodyStream = response.body?.byteStream()
+                        if (response.isSuccessful && bodyStream != null) {
+                            val input = java.io.BufferedInputStream(bodyStream, 16384)
+                            val frameBuf = java.io.ByteArrayOutputStream(32768)
+                            var prev = -1
+                            var inFrame = false
 
-                                        // Real client display refresh rate calculation
-                                        clientRenderedFrames++
-                                        val now = SystemClock.uptimeMillis()
-                                        if (now - lastFpsCalcTime >= 1000L) {
-                                            clientDisplayFps = (clientRenderedFrames * 1000.0) / (now - lastFpsCalcTime)
-                                            clientRenderedFrames = 0
-                                            lastFpsCalcTime = now
-                                            val displayFps = maxOf(clientDisplayFps, latestAiStatus?.fps ?: 0.0)
-                                            binding.tvHudFps.text = String.format("%.1f FPS", displayFps)
+                            while (isActive) {
+                                val curr = input.read()
+                                if (curr == -1) break
+                                if (!inFrame) {
+                                    if (prev == 0xFF && curr == 0xD8) {
+                                        frameBuf.reset()
+                                        frameBuf.write(0xFF)
+                                        frameBuf.write(0xD8)
+                                        inFrame = true
+                                    }
+                                } else {
+                                    frameBuf.write(curr)
+                                    if (prev == 0xFF && curr == 0xD9) {
+                                        inFrame = false
+                                        val bytes = frameBuf.toByteArray()
+                                        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions)
+                                        if (bitmap != null) {
+                                            withContext(Dispatchers.Main) {
+                                                if (_binding != null) {
+                                                    val wasLive = isStreamReceivingFrames
+                                                    isStreamReceivingFrames = true
+                                                    consecutiveErrors = 0
+                                                    binding.ivMonitorStream.visibility = View.VISIBLE
+                                                    binding.ivMonitorStream.setImageBitmap(bitmap)
+                                                    binding.layoutMonitorOffline.visibility = View.GONE
+                                                    if (!wasLive) {
+                                                        setActiveCameraLabel(true)
+                                                        updateActiveZoneCard()
+                                                        updateSessionUI()
+                                                    }
+                                                    binding.mascotPopupScanner.hideWhenSignalReceived()
+                                                    if (binding.cardCuteMascotAlert.visibility == View.VISIBLE &&
+                                                        binding.tvMascotTitle.text.contains("Offline", ignoreCase = true)
+                                                    ) {
+                                                        hideCuteMascotAlert()
+                                                    }
+
+                                                    clientRenderedFrames++
+                                                    val now = SystemClock.uptimeMillis()
+                                                    if (now - lastFpsCalcTime >= 1000L) {
+                                                        clientDisplayFps = (clientRenderedFrames * 1000.0) / (now - lastFpsCalcTime)
+                                                        clientRenderedFrames = 0
+                                                        lastFpsCalcTime = now
+                                                        val displayFps = maxOf(clientDisplayFps, latestAiStatus?.fps ?: 0.0)
+                                                        binding.tvHudFps.text = String.format("%.1f FPS", displayFps)
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
+                                prev = curr
                             }
                         } else {
                             consecutiveErrors++
-                            if (consecutiveErrors >= 6) {
+                            if (consecutiveErrors >= 3) {
                                 showOfflineUi()
                             }
                         }
                     }
                 } catch (_: Exception) {
                     consecutiveErrors++
-                    if (consecutiveErrors >= 6) {
+                    if (consecutiveErrors >= 3) {
                         showOfflineUi()
                     }
                 }
-                val waitMs = if (consecutiveErrors > 0) {
-                    minOf(3000L, frameDelayMs * consecutiveErrors)
-                } else {
-                    frameDelayMs
-                }
-                delay(waitMs)
+                delay(minOf(3000L, 400L * maxOf(1, consecutiveErrors)))
             }
         }
 
