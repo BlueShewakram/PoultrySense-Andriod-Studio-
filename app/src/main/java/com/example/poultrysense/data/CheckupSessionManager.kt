@@ -777,6 +777,13 @@ object CheckupSessionManager {
         return getAllBatches(context).filter { !it.isCompleted }
     }
 
+    fun wasLastDayScannedToday(context: Context, batchId: String): Boolean {
+        val batch = getAllBatches(context).firstOrNull { it.batchId == batchId } ?: return false
+        val lastDay = batch.days.lastOrNull() ?: return false
+        val todayStr = SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Calendar.getInstance().time)
+        return lastDay.date.equals(todayStr, ignoreCase = true)
+    }
+
     fun getNextDayForBatch(context: Context, batchId: String): Int {
         val batch = getAllBatches(context).firstOrNull { it.batchId == batchId } ?: return 1
         return (batch.latestDayNumber + 1).coerceAtLeast(1)
@@ -830,7 +837,7 @@ object CheckupSessionManager {
             dayVerdict = "Healthy",
             sampleCount = 1440
         )
-        return recordCompletedSession(
+        val session = recordCompletedSession(
             context = context,
             totalFlock = 6,
             healthyCount = 6,
@@ -846,5 +853,16 @@ object CheckupSessionManager {
             dayVerdict = "Healthy",
             dayBaseline = baseline
         )
+
+        // Backdate Test Batch Day 1 to yesterday so continuing to Day 2 today shows realistic multi-day dates
+        val yesterdayCal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
+        val yesterdayDate = SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(yesterdayCal.time)
+        val backdated = session.copy(
+            date = yesterdayDate,
+            timestamp = yesterdayCal.timeInMillis
+        )
+        val updatedList = getCompletedSessions(context).map { if (it.id == session.id) backdated else it }
+        getPrefs(context).edit().putString(KEY_SESSION_HISTORY, Gson().toJson(updatedList)).apply()
+        return backdated
     }
 }

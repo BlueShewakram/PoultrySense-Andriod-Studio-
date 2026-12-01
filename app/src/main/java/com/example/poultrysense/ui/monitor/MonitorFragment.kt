@@ -33,6 +33,7 @@ import com.example.poultrysense.data.models.BarnZone
 import com.example.poultrysense.data.models.DetectionItem
 import com.example.poultrysense.data.models.DetectionOverlayResponse
 import com.example.poultrysense.data.models.TierLabels
+import com.example.poultrysense.databinding.DialogConfirmActionBinding
 import com.example.poultrysense.databinding.DialogScanMonitoringSetupBinding
 import com.example.poultrysense.databinding.FragmentMonitorBinding
 import com.google.firebase.database.DataSnapshot
@@ -1079,21 +1080,39 @@ class MonitorFragment : Fragment() {
         val elapsedSec = CheckupSessionManager.getElapsedSeconds(ctx).coerceAtLeast(0L)
         val targetHours = (CheckupSessionManager.getDurationMinutes(ctx) / 60).coerceIn(1, 7)
         val dayNum = CheckupSessionManager.getActiveDayNumber(ctx)
+        val batchName = CheckupSessionManager.getActiveBatchName(ctx).ifBlank { "Active Batch" }
 
         if (elapsedSec < 3600L) {
             val mins = elapsedSec / 60L
             val secs = elapsedSec % 60L
-            MaterialAlertDialogBuilder(ctx)
-                .setTitle("Stop Day $dayNum Scan Early?")
-                .setMessage(
-                    "Only ${mins}m ${secs}s has been recorded so far (your goal is $targetHours hour${if (targetHours > 1) "s" else ""}).\n\n" +
-                        "If you stop now, what was recorded so far will be saved as Day $dayNum's baseline."
-                )
-                .setNegativeButton("Keep Scanning", null)
-                .setPositiveButton("Stop & Save Day $dayNum") { _, _ ->
-                    finishAndStoreMonitoringSession(ctx)
-                }
-                .show()
+            val dialog = BottomSheetDialog(ctx)
+            val sheet = DialogConfirmActionBinding.inflate(layoutInflater)
+            dialog.setContentView(sheet.root)
+
+            sheet.tvConfirmTitle.text = "Stop Day $dayNum Scan Early?"
+            sheet.tvConfirmSubtitle.text = "$batchName • Goal: $targetHours hour${if (targetHours > 1) "s" else ""}"
+            sheet.tvConfirmMessage.text =
+                "Recorded so far: ${mins}m ${secs}s\n\n" +
+                    "If you stop now, what was recorded so far will be saved as Day $dayNum's baseline in History."
+
+            if (elapsedSec < 300L) {
+                sheet.cardConfirmWarning.visibility = View.VISIBLE
+                sheet.tvConfirmWarning.text =
+                    "Heads up: Less than 5 minutes was recorded, so today's behavior baseline may not be accurate yet."
+            } else {
+                sheet.cardConfirmWarning.visibility = View.GONE
+            }
+
+            sheet.btnConfirmNegative.text = "Keep Scanning"
+            sheet.btnConfirmPositive.text = "Stop & Save"
+            sheet.btnConfirmPositive.backgroundTintList = ContextCompat.getColorStateList(ctx, R.color.critical)
+
+            sheet.btnConfirmNegative.setOnClickListener { dialog.dismiss() }
+            sheet.btnConfirmPositive.setOnClickListener {
+                dialog.dismiss()
+                finishAndStoreMonitoringSession(ctx)
+            }
+            dialog.show()
         } else {
             finishAndStoreMonitoringSession(ctx)
         }
@@ -1175,7 +1194,8 @@ class MonitorFragment : Fragment() {
         sheet.cardNewBatch.setOnClickListener {
             isNewBatch = true
             sheet.tilBatchName.error = null
-            showInlineWarning(if (!isStreamReceivingFrames) "Camera is currently offline. Connect your AI Hub so live video and chicken behavior can be recorded." else null)
+            sheet.layoutPrevBatchList.visibility = View.GONE
+            showInlineWarning(if (!isStreamReceivingFrames) "Camera is currently offline. You can still start for testing, or connect your AI Hub first to record live video." else null)
             refreshBatchModeUI()
         }
 
@@ -1185,20 +1205,52 @@ class MonitorFragment : Fragment() {
                 return@setOnClickListener
             }
             isNewBatch = false
-            showInlineWarning(if (!isStreamReceivingFrames) "Camera is currently offline. Connect your AI Hub so live video and chicken behavior can be recorded." else null)
+            val prev = selectedPrevBatch
+            val sameDay = prev != null && CheckupSessionManager.wasLastDayScannedToday(ctx, prev.batchId)
+            when {
+                sameDay && prev != null -> showInlineWarning("Day ${prev.latestDayNumber} was already recorded today (${prev.days.lastOrNull()?.date}). Normally Day ${prev.latestDayNumber + 1} is scanned tomorrow.")
+                !isStreamReceivingFrames -> showInlineWarning("Camera is currently offline. You can still start for testing, or connect your AI Hub first to record live video.")
+                else -> showInlineWarning(null)
+            }
             refreshBatchModeUI()
         }
 
         sheet.cardSelectedPrevBatch.setOnClickListener {
             if (activeBatches.size <= 1) return@setOnClickListener
-            val labels = activeBatches.map { "${it.batchName} (Day ${it.latestDayNumber} • ${it.latestVerdict})" }.toTypedArray()
-            MaterialAlertDialogBuilder(ctx)
-                .setTitle("Select Previous Batch")
-                .setItems(labels) { _, idx ->
-                    selectedPrevBatch = activeBatches[idx]
+            if (sheet.layoutPrevBatchList.visibility == View.VISIBLE) {
+                sheet.layoutPrevBatchList.visibility = View.GONE
+                return@setOnClickListener
+            }
+            sheet.layoutPrevBatchList.removeAllViews()
+            for (b in activeBatches) {
+                val card = com.google.android.material.card.MaterialCardView(ctx).apply {
+                    layoutParams = android.widget.LinearLayout.LayoutParams(
+                        android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                        android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = (6 * resources.displayMetrics.density).toInt() }
+                    radius = 12f * resources.displayMetrics.density
+                    cardElevation = 0f
+                    setCardBackgroundColor(if (b.batchId == selectedPrevBatch?.batchId) Color.parseColor("#F0FDF4") else Color.WHITE)
+                    strokeColor = if (b.batchId == selectedPrevBatch?.batchId) ContextCompat.getColor(ctx, R.color.primary) else Color.parseColor("#E2E8F0")
+                    strokeWidth = (1.2f * resources.displayMetrics.density).toInt()
+                }
+                val tv = android.widget.TextView(ctx).apply {
+                    val nextD = CheckupSessionManager.getNextDayForBatch(ctx, b.batchId)
+                    text = "${b.batchName} • Continue Day $nextD (Prev: Day ${b.latestDayNumber} • ${b.latestVerdict})"
+                    textSize = 12.5f
+                    setTextColor(Color.parseColor("#0F172A"))
+                    val pad = (12 * resources.displayMetrics.density).toInt()
+                    setPadding(pad, pad, pad, pad)
+                }
+                card.addView(tv)
+                card.setOnClickListener {
+                    selectedPrevBatch = b
+                    sheet.layoutPrevBatchList.visibility = View.GONE
                     refreshBatchModeUI()
                 }
-                .show()
+                sheet.layoutPrevBatchList.addView(card)
+            }
+            sheet.layoutPrevBatchList.visibility = View.VISIBLE
         }
 
         sheet.chipGroupHours.setOnCheckedStateChangeListener { _, checkedIds ->
@@ -1222,8 +1274,11 @@ class MonitorFragment : Fragment() {
         }
 
         // Initial validation / status banner
+        val preselectedSameDay = !isNewBatch && selectedPrevBatch != null &&
+            CheckupSessionManager.wasLastDayScannedToday(ctx, selectedPrevBatch!!.batchId)
         when {
             !barnZone.hasCamera -> showInlineWarning("No camera is assigned to ${barnZone.barnName}. Please select a barn with a camera first.")
+            preselectedSameDay -> showInlineWarning("Day ${selectedPrevBatch!!.latestDayNumber} was already recorded today (${selectedPrevBatch!!.days.lastOrNull()?.date}). Normally Day ${selectedPrevBatch!!.latestDayNumber + 1} is scanned tomorrow.")
             !isStreamReceivingFrames -> showInlineWarning("Camera is currently offline. You can still start for testing, or connect your AI Hub first to record live video.")
             else -> showInlineWarning(null)
         }
@@ -1250,6 +1305,15 @@ class MonitorFragment : Fragment() {
                 val enteredName = sheet.etBatchName.text?.toString()?.trim().orEmpty()
                 if (enteredName.isBlank()) {
                     sheet.tilBatchName.error = "Please enter a name for this batch (e.g., Batch #1)."
+                    return@setOnClickListener
+                }
+                if (enteredName.length < 2) {
+                    sheet.tilBatchName.error = "Batch name must be at least 2 characters."
+                    return@setOnClickListener
+                }
+                val duplicate = activeBatches.any { it.batchName.equals(enteredName, ignoreCase = true) }
+                if (duplicate) {
+                    sheet.tilBatchName.error = "An active batch named \"$enteredName\" already exists. Use \"Previous Batch\" to continue it or pick a new name."
                     return@setOnClickListener
                 }
                 sheet.tilBatchName.error = null
@@ -1398,11 +1462,29 @@ class MonitorFragment : Fragment() {
                 } else {
                     ""
                 }
-                MaterialAlertDialogBuilder(safeActivity)
-                    .setTitle("${session.sessionNumber} Saved")
-                    .setMessage("Day Verdict: ${session.effectiveDayVerdict}\nBaseline: $baselineText$videoNote")
-                    .setPositiveButton("OK", null)
-                    .show()
+                val summaryDialog = BottomSheetDialog(safeActivity)
+                val summarySheet = DialogConfirmActionBinding.inflate(layoutInflater)
+                summaryDialog.setContentView(summarySheet.root)
+
+                summarySheet.tvConfirmTitle.text = "${session.sessionNumber} Saved"
+                summarySheet.tvConfirmSubtitle.text = "Day Verdict: ${session.effectiveDayVerdict}"
+                val videoLine = if (session.videoPath.isNotBlank()) {
+                    "\nVideo: Saved (${session.videoPath})"
+                } else {
+                    "\nVideo: Not recorded (camera was offline)"
+                }
+                summarySheet.tvConfirmMessage.text =
+                    "Baseline: $baselineText\n" +
+                        "Birds Scanned: ${session.totalFlock} (${session.healthyCount} normal, ${session.illCount} flagged)$videoLine"
+                summarySheet.cardConfirmWarning.visibility = View.GONE
+                summarySheet.btnConfirmNegative.text = "Close"
+                summarySheet.btnConfirmPositive.text = "View History"
+                summarySheet.btnConfirmNegative.setOnClickListener { summaryDialog.dismiss() }
+                summarySheet.btnConfirmPositive.setOnClickListener {
+                    summaryDialog.dismiss()
+                    (safeActivity as? MainActivity)?.navigateToTab(R.id.navigation_history)
+                }
+                summaryDialog.show()
             }
         }
 

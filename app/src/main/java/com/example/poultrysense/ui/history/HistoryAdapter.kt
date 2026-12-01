@@ -95,7 +95,8 @@ class HistoryAdapter(
                     "${day.durationHours}h target"
                 }
 
-                tvDayMeta.text = "${day.date} • $durationLabel • ${day.totalFlock} birds • Health ${day.healthIndex}"
+                val dateTimeLabel = listOf(day.date, day.time).filter { it.isNotBlank() }.joinToString(" • ")
+                tvDayMeta.text = "$dateTimeLabel • $durationLabel • ${day.totalFlock} birds • Health ${day.healthIndex}"
 
                 val b = day.dayBaseline
                 tvDayBaseline.text = if (b != null && b.sampleCount > 0) {

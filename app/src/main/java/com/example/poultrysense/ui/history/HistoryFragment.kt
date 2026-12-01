@@ -11,10 +11,11 @@ import com.example.poultrysense.R
 import com.example.poultrysense.data.CheckupSessionManager
 import com.example.poultrysense.data.FarmZoneManager
 import com.example.poultrysense.data.models.ScanSession
+import com.example.poultrysense.databinding.DialogConfirmActionBinding
 import com.example.poultrysense.databinding.FragmentHistoryBinding
 import com.example.poultrysense.ui.MainActivity
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.chip.Chip
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.launch
 
 class HistoryFragment : Fragment() {
@@ -43,20 +44,38 @@ class HistoryFragment : Fragment() {
             batches = emptyList(),
             onContinueBatch = { batch ->
                 val ctx = context ?: return@HistoryAdapter
+                if (CheckupSessionManager.isSessionActive(ctx)) {
+                    android.widget.Toast.makeText(
+                        ctx,
+                        "A scan is already running on the Monitor tab. Stop it first before starting Day ${batch.latestDayNumber + 1}.",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                    return@HistoryAdapter
+                }
                 CheckupSessionManager.setPendingContinueBatchId(ctx, batch.batchId)
                 (activity as? MainActivity)?.navigateToTab(R.id.navigation_monitor)
             },
             onDoneBatch = { batch ->
                 val ctx = context ?: return@HistoryAdapter
-                MaterialAlertDialogBuilder(ctx)
-                    .setTitle("Done Monitoring ${batch.batchName}?")
-                    .setMessage("Mark this batch as completed after ${batch.days.size} day(s)? You can still view its daily baselines in History.")
-                    .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Done") { _, _ ->
-                        CheckupSessionManager.markBatchCompleted(ctx, batch.batchId)
-                        loadSessions()
-                    }
-                    .show()
+                val dialog = BottomSheetDialog(ctx)
+                val sheet = DialogConfirmActionBinding.inflate(layoutInflater)
+                dialog.setContentView(sheet.root)
+                sheet.tvConfirmTitle.text = "Finish ${batch.batchName}?"
+                sheet.tvConfirmSubtitle.text = "${batch.days.size} day(s) recorded • ${batch.barnName}"
+                sheet.tvConfirmMessage.text =
+                    "Once marked done, you won't be able to add more days to this batch, " +
+                        "but all daily baselines and recorded videos will stay saved in History."
+                sheet.cardConfirmWarning.visibility = View.GONE
+                sheet.btnConfirmNegative.text = "Cancel"
+                sheet.btnConfirmPositive.text = "Done Monitoring"
+                sheet.btnConfirmNegative.setOnClickListener { dialog.dismiss() }
+                sheet.btnConfirmPositive.setOnClickListener {
+                    dialog.dismiss()
+                    CheckupSessionManager.markBatchCompleted(ctx, batch.batchId)
+                    loadSessions()
+                    android.widget.Toast.makeText(ctx, "${batch.batchName} marked completed", android.widget.Toast.LENGTH_SHORT).show()
+                }
+                dialog.show()
             }
         )
 
@@ -89,19 +108,29 @@ class HistoryFragment : Fragment() {
         binding.btnClearHistory.setOnClickListener {
             val ctx = context ?: return@setOnClickListener
             if (allSessions.isEmpty()) {
-                android.widget.Toast.makeText(ctx, "No history records to clear", android.widget.Toast.LENGTH_SHORT).show()
+                android.widget.Toast.makeText(ctx, "Nothing to clear — your scan history is already empty.", android.widget.Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            com.google.android.material.dialog.MaterialAlertDialogBuilder(ctx)
-                .setTitle("Clear Scan History?")
-                .setMessage("This will remove all past scan records from your phone and cloud history. This cannot be undone.")
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Clear All") { _, _ ->
-                    CheckupSessionManager.clearAllSessions(ctx)
-                    loadSessions()
-                    android.widget.Toast.makeText(ctx, "Scan history cleared", android.widget.Toast.LENGTH_SHORT).show()
-                }
-                .show()
+            val dialog = BottomSheetDialog(ctx)
+            val sheet = DialogConfirmActionBinding.inflate(layoutInflater)
+            dialog.setContentView(sheet.root)
+            sheet.tvConfirmTitle.text = "Clear All Scan History?"
+            sheet.tvConfirmSubtitle.text = "${allBatches.size} batch(es) • ${allSessions.size} day record(s)"
+            sheet.tvConfirmMessage.text =
+                "This will permanently remove all saved batches and daily baselines from your phone and cloud history."
+            sheet.cardConfirmWarning.visibility = View.VISIBLE
+            sheet.tvConfirmWarning.text = "This action cannot be undone."
+            sheet.btnConfirmNegative.text = "Cancel"
+            sheet.btnConfirmPositive.text = "Clear All"
+            sheet.btnConfirmPositive.backgroundTintList = androidx.core.content.ContextCompat.getColorStateList(ctx, R.color.critical)
+            sheet.btnConfirmNegative.setOnClickListener { dialog.dismiss() }
+            sheet.btnConfirmPositive.setOnClickListener {
+                dialog.dismiss()
+                CheckupSessionManager.clearAllSessions(ctx)
+                loadSessions()
+                android.widget.Toast.makeText(ctx, "Scan history cleared", android.widget.Toast.LENGTH_SHORT).show()
+            }
+            dialog.show()
         }
 
         refreshAndLoad()
