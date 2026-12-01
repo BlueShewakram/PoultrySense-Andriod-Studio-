@@ -468,6 +468,10 @@ class _SessionVideoRecorder:
             t.join(timeout=3.0)
         with self._lock:
             self._queue = None
+            self._file_path = ""
+            self._rel_path = ""
+        if not full or not os.path.exists(full) or os.path.getsize(full) == 0:
+            return "", ""
         if rel:
             print(f"[RECORDING] Saved session video: {rel}")
         return full, rel

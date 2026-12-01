@@ -333,13 +333,17 @@ class MonitorFragment : Fragment() {
         } else {
             startCameraStream()
         }
-        if (ctx != null && !isSessionRunning) {
+        if (ctx != null) {
             val pendingBatchId = CheckupSessionManager.consumePendingContinueBatchId(ctx)
             if (!pendingBatchId.isNullOrBlank()) {
-                val batch = CheckupSessionManager.getActiveBatches(ctx).firstOrNull { it.batchId == pendingBatchId }
-                if (batch != null) {
-                    val nextDay = CheckupSessionManager.getNextDayForBatch(ctx, batch.batchId)
-                    showDurationPickerDialog(ctx, batch.batchId, batch.batchName, nextDay)
+                if (isSessionRunning) {
+                    Toast.makeText(ctx, "A scan is already active. Stop it first to continue another batch.", Toast.LENGTH_SHORT).show()
+                } else {
+                    val batch = CheckupSessionManager.getActiveBatches(ctx).firstOrNull { it.batchId == pendingBatchId }
+                    if (batch != null) {
+                        val nextDay = CheckupSessionManager.getNextDayForBatch(ctx, batch.batchId)
+                        showDurationPickerDialog(ctx, batch.batchId, batch.batchName, nextDay)
+                    }
                 }
             }
         }
@@ -1244,8 +1248,9 @@ class MonitorFragment : Fragment() {
             barnZone = barnZone,
             chickenDetails = details
         ) { session ->
-            activity?.runOnUiThread {
-                if (!isAdded) return@runOnUiThread
+            val safeActivity = activity ?: return@stopSession
+            safeActivity.runOnUiThread {
+                if (!isAdded || safeActivity.isFinishing || safeActivity.isDestroyed) return@runOnUiThread
                 val baseline = session.dayBaseline
                 val baselineText = if (baseline != null && baseline.sampleCount > 0) {
                     "Walk ${baseline.walkPct}% • Peck ${baseline.peckPct}% • Rest ${baseline.restPct}% • Stand ${baseline.standPct}%"
@@ -1257,7 +1262,7 @@ class MonitorFragment : Fragment() {
                 } else {
                     ""
                 }
-                MaterialAlertDialogBuilder(ctx)
+                MaterialAlertDialogBuilder(safeActivity)
                     .setTitle("${session.sessionNumber} Saved")
                     .setMessage("Day Verdict: ${session.effectiveDayVerdict}\nBaseline: $baselineText$videoNote")
                     .setPositiveButton("OK", null)

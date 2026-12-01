@@ -1,5 +1,6 @@
 package com.example.poultrysense.data.models
 
+import com.google.gson.annotations.SerializedName
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -61,6 +62,7 @@ data class ScanSession(
     val dayBaseline: DayBaseline? = null,
     val videoPath: String = "",
     val videoUrl: String = "",
+    @SerializedName(value = "isBatchCompleted", alternate = ["batchCompleted"])
     val isBatchCompleted: Boolean = false
 ) {
     val safeChickenDetails: List<ChickenSessionDetail>
