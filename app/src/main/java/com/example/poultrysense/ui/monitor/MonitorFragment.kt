@@ -650,10 +650,10 @@ class MonitorFragment : Fragment() {
         }
 
         val lowBandwidth = ServerPreferences.shouldUseLowBandwidthStream(ctx)
-        val framePath = if (lowBandwidth) "/raw_frame.jpg?w=480&q=45" else "/raw_frame.jpg"
-        val frameDelayMs = if (lowBandwidth) 160L else 30L
+        val framePath = if (lowBandwidth) "/raw_frame.jpg?w=360&q=38" else "/raw_frame.jpg"
+        val frameDelayMs = if (lowBandwidth) 20L else 16L
 
-        // 1. High-Performance Frame Poller (Zero-lag real-time camera stream on LAN, Eco 480p when remote)
+        // 1. High-Performance Frame Poller (Zero-lag real-time camera stream on LAN, Eco 360p when remote)
         // Both modes use the clean stream: Detection mode draws AI boxes as a
         // client-side overlay, so the video never drops to inference frame rate.
         streamJob = viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
@@ -669,51 +669,56 @@ class MonitorFragment : Fragment() {
 
             while (isActive) {
                 try {
-                    val response = httpClient.newCall(request).execute()
-                    if (response.isSuccessful) {
-                        val bytes = response.body?.bytes()
-                        if (bytes != null && bytes.isNotEmpty()) {
-                            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions)
-                            withContext(Dispatchers.Main) {
-                                if (_binding != null) {
-                                    val wasLive = isStreamReceivingFrames
-                                    isStreamReceivingFrames = true
-                                    consecutiveErrors = 0
-                                    binding.ivMonitorStream.setImageBitmap(bitmap)
-                                    binding.layoutMonitorOffline.visibility = View.GONE
-                                    if (!wasLive) {
-                                        setActiveCameraLabel(true)
-                                        updateActiveZoneCard()
-                                        updateSessionUI()
-                                    }
-                                    binding.mascotPopupScanner.hideWhenSignalReceived()
-                                    if (binding.cardCuteMascotAlert.visibility == View.VISIBLE &&
-                                        binding.tvMascotTitle.text.contains("Offline", ignoreCase = true)
-                                    ) {
-                                        hideCuteMascotAlert()
-                                    }
+                    httpClient.newCall(request).execute().use { response ->
+                        if (response.isSuccessful) {
+                            val bytes = response.body?.bytes()
+                            val bitmap = if (bytes != null && bytes.isNotEmpty()) {
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions)
+                            } else {
+                                null
+                            }
+                            if (bitmap != null) {
+                                withContext(Dispatchers.Main) {
+                                    if (_binding != null) {
+                                        val wasLive = isStreamReceivingFrames
+                                        isStreamReceivingFrames = true
+                                        consecutiveErrors = 0
+                                        binding.ivMonitorStream.visibility = View.VISIBLE
+                                        binding.ivMonitorStream.setImageBitmap(bitmap)
+                                        binding.layoutMonitorOffline.visibility = View.GONE
+                                        if (!wasLive) {
+                                            setActiveCameraLabel(true)
+                                            updateActiveZoneCard()
+                                            updateSessionUI()
+                                        }
+                                        binding.mascotPopupScanner.hideWhenSignalReceived()
+                                        if (binding.cardCuteMascotAlert.visibility == View.VISIBLE &&
+                                            binding.tvMascotTitle.text.contains("Offline", ignoreCase = true)
+                                        ) {
+                                            hideCuteMascotAlert()
+                                        }
 
-                                    // Real client display refresh rate calculation
-                                    clientRenderedFrames++
-                                    val now = SystemClock.uptimeMillis()
-                                    if (now - lastFpsCalcTime >= 1000L) {
-                                        clientDisplayFps = (clientRenderedFrames * 1000.0) / (now - lastFpsCalcTime)
-                                        clientRenderedFrames = 0
-                                        lastFpsCalcTime = now
-                                        val displayFps = maxOf(clientDisplayFps, latestAiStatus?.fps ?: 0.0)
-                                        binding.tvHudFps.text = String.format("%.1f FPS", displayFps)
+                                        // Real client display refresh rate calculation
+                                        clientRenderedFrames++
+                                        val now = SystemClock.uptimeMillis()
+                                        if (now - lastFpsCalcTime >= 1000L) {
+                                            clientDisplayFps = (clientRenderedFrames * 1000.0) / (now - lastFpsCalcTime)
+                                            clientRenderedFrames = 0
+                                            lastFpsCalcTime = now
+                                            val displayFps = maxOf(clientDisplayFps, latestAiStatus?.fps ?: 0.0)
+                                            binding.tvHudFps.text = String.format("%.1f FPS", displayFps)
+                                        }
                                     }
                                 }
                             }
-                        }
-                    } else {
-                        consecutiveErrors++
-                        if (consecutiveErrors >= 6) {
-                            showOfflineUi()
+                        } else {
+                            consecutiveErrors++
+                            if (consecutiveErrors >= 6) {
+                                showOfflineUi()
+                            }
                         }
                     }
-                    response.close()
-                } catch (e: Exception) {
+                } catch (_: Exception) {
                     consecutiveErrors++
                     if (consecutiveErrors >= 6) {
                         showOfflineUi()
@@ -882,38 +887,39 @@ class MonitorFragment : Fragment() {
             header("Cache-Control", "no-cache")
         }
 
+        val overlayDelayMs = if (ServerPreferences.shouldUseLowBandwidthStream(ctx)) 180L else 85L
         detectionsJob = viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
             while (isActive) {
                 try {
-                    val response = httpClient.newCall(request).execute()
-                    if (response.isSuccessful) {
-                        val body = response.body?.string()
-                        if (body != null) {
-                            val payload = gson.fromJson(body, DetectionOverlayResponse::class.java)
-                            val generation = payload.frameGeneration ?: 0L
-                            if (generation != lastOverlayGeneration) {
-                                lastOverlayGeneration = generation
-                                val detections = payload.detections ?: emptyList()
-                                val frameWidth = payload.frameWidth ?: 640
-                                val frameHeight = payload.frameHeight ?: 480
-                                withContext(Dispatchers.Main) {
-                                    if (_binding != null &&
-                                        currentFeedMode == VideoFeedMode.DETECTION
-                                    ) {
-                                        binding.ivDetectionOverlay.setDetections(
-                                            detections, frameWidth, frameHeight
-                                        )
+                    httpClient.newCall(request).execute().use { response ->
+                        if (response.isSuccessful) {
+                            val body = response.body?.string()
+                            if (body != null) {
+                                val payload = gson.fromJson(body, DetectionOverlayResponse::class.java)
+                                val generation = payload.frameGeneration ?: 0L
+                                if (generation != lastOverlayGeneration) {
+                                    lastOverlayGeneration = generation
+                                    val detections = payload.detections ?: emptyList()
+                                    val frameWidth = payload.frameWidth ?: 640
+                                    val frameHeight = payload.frameHeight ?: 480
+                                    withContext(Dispatchers.Main) {
+                                        if (_binding != null &&
+                                            currentFeedMode == VideoFeedMode.DETECTION
+                                        ) {
+                                            binding.ivDetectionOverlay.setDetections(
+                                                detections, frameWidth, frameHeight
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                    response.close()
                 } catch (_: Exception) {
                     // Overlay failures must never interrupt the video preview.
                 }
-                // Match DETECTION_MAX_RATE_HZ (~12 Hz); DetectionOverlayView interpolates smoothly at 60 FPS between updates
-                delay(85)
+                // Match DETECTION_MAX_RATE_HZ; DetectionOverlayView interpolates smoothly at 60 FPS between updates
+                delay(overlayDelayMs)
             }
         }
     }
