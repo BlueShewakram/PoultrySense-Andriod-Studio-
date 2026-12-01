@@ -27,13 +27,13 @@ if not exist ".\venv\Scripts\python.exe" (
     exit /b 1
 )
 
-REM Hardware Optimization for AMD Ryzen 5 3500 & AMD Radeon RX 580 (DirectML)
+REM Hardware Optimization for Intel Core i5-12450H (8C/12T) & Intel UHD Graphics (OpenVINO)
 set ULTRALYTICS_SKIP_REQUIREMENTS_CHECKS=1
 set YOLO_AUTOINSTALL=False
 set FLASK_SKIP_DOTENV=1
-set POULTRYSENSE_BACKEND=directml
-set OMP_NUM_THREADS=4
-set MKL_NUM_THREADS=4
+set POULTRYSENSE_BACKEND=openvino
+set OMP_NUM_THREADS=8
+set MKL_NUM_THREADS=8
 
 REM 3. Launch AI Server
 echo [2/3] Detecting Local LAN IP and Publishing to Cloud Registry...
