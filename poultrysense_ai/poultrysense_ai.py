@@ -750,36 +750,45 @@ def scan_stop(barn_name=""):
     avg_motion = round(motion_sum / total_samples, 2) if sample_count > 0 else 0.0
     dominant_behavior = behavior_counts.most_common(1)[0][0] if behavior_counts else "stand"
 
-    # Compare today's activity against Day 1 baseline when continuing a batch
+    # Compare today's activity against cumulative previous days' baseline (Days 1..N-1) & yesterday
     active_today = round(walk_pct + peck_pct, 1)
     verdict_reason = ""
     activity_drop = 0.0
+    yesterday_drop = 0.0
     recumbent_rise = 0.0
+    prev_days_count = 0
     if isinstance(prev_baseline, dict) and sample_count > 0:
+        prev_days_count = int(prev_baseline.get("days_count") or 1)
         prev_active = float(prev_baseline.get("walk_pct", 0.0)) + float(prev_baseline.get("peck_pct", 0.0))
         prev_recumbent = float(prev_baseline.get("recumbent_pct", 0.0))
+        last_day_active = float(prev_baseline.get("last_day_active_pct", prev_active))
         activity_drop = round(prev_active - active_today, 1)
+        yesterday_drop = round(last_day_active - active_today, 1)
         recumbent_rise = round(recumbent_pct - prev_recumbent, 1)
+
+    baseline_label = "Day 1 baseline" if prev_days_count <= 1 else f"Days 1–{prev_days_count} baseline"
 
     if critical_immobile_count > 0:
         day_verdict = "Critical Alert"
         verdict_reason = f"{critical_immobile_count} bird(s) immobile / unable to walk — immediate check required"
-    elif alerts > 0 or (isinstance(prev_baseline, dict) and (activity_drop >= 20.0 or recumbent_rise >= 15.0)):
+    elif alerts > 0 or (isinstance(prev_baseline, dict) and (activity_drop >= 20.0 or yesterday_drop >= 20.0 or recumbent_rise >= 15.0)):
         day_verdict = "Action Needed"
         if alerts > 0:
             verdict_reason = f"{alerts} high-concern bird(s) flagged during Day {day_number}"
         else:
-            verdict_reason = f"Active movement dropped by {activity_drop}% vs Day 1 baseline"
-    elif warnings > 0 or (isinstance(prev_baseline, dict) and activity_drop >= 10.0):
+            drop_val = max(activity_drop, yesterday_drop)
+            verdict_reason = f"Active movement dropped by {drop_val}% vs {baseline_label}"
+    elif warnings > 0 or (isinstance(prev_baseline, dict) and (activity_drop >= 10.0 or yesterday_drop >= 10.0)):
         day_verdict = "Monitor Closely"
         if warnings > 0:
             verdict_reason = f"{warnings} warning bird(s) observed during Day {day_number}"
         else:
-            verdict_reason = f"Mild activity dip (-{activity_drop}%) compared to Day 1 baseline"
+            drop_val = max(activity_drop, yesterday_drop)
+            verdict_reason = f"Mild activity dip (-{drop_val}%) compared to {baseline_label}"
     elif total > 0:
         day_verdict = "Healthy"
         if isinstance(prev_baseline, dict):
-            verdict_reason = f"Consistent with Day 1 baseline (Active {active_today}%, dominant: {dominant_behavior})"
+            verdict_reason = f"Consistent with {baseline_label} (Active {active_today}%, dominant: {dominant_behavior})"
         else:
             verdict_reason = f"Normal flock activity (Walk {walk_pct}%, Peck {peck_pct}%, Rest {rest_pct}%)"
     else:

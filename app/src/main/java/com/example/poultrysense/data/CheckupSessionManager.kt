@@ -210,19 +210,31 @@ object CheckupSessionManager {
             .put("day_number", effDay)
             .put("duration_hours", durationHours)
 
-        val day1Baseline = getAllBatches(context)
+        val prevBaselines = getAllBatches(context)
             .firstOrNull { it.batchId == effBatchId }
-            ?.days?.firstOrNull()?.dayBaseline
-        if (day1Baseline != null && day1Baseline.sampleCount > 0) {
+            ?.days
+            ?.mapNotNull { it.dayBaseline?.takeIf { b -> b.sampleCount > 0 } }
+            .orEmpty()
+        if (prevBaselines.isNotEmpty()) {
+            val count = prevBaselines.size.toDouble()
+            val avgWalk = prevBaselines.sumOf { it.walkPct } / count
+            val avgPeck = prevBaselines.sumOf { it.peckPct } / count
+            val avgRest = prevBaselines.sumOf { it.restPct } / count
+            val avgStand = prevBaselines.sumOf { it.standPct } / count
+            val avgRecumbent = prevBaselines.sumOf { it.recumbentPct } / count
+            val avgMotion = prevBaselines.sumOf { it.avgMotion } / count
+            val lastDay = prevBaselines.last()
             startPayloadObj.put(
                 "prev_baseline",
                 JSONObject()
-                    .put("walk_pct", day1Baseline.walkPct)
-                    .put("peck_pct", day1Baseline.peckPct)
-                    .put("rest_pct", day1Baseline.restPct)
-                    .put("stand_pct", day1Baseline.standPct)
-                    .put("recumbent_pct", day1Baseline.recumbentPct)
-                    .put("avg_motion", day1Baseline.avgMotion)
+                    .put("walk_pct", avgWalk)
+                    .put("peck_pct", avgPeck)
+                    .put("rest_pct", avgRest)
+                    .put("stand_pct", avgStand)
+                    .put("recumbent_pct", avgRecumbent)
+                    .put("avg_motion", avgMotion)
+                    .put("days_count", prevBaselines.size)
+                    .put("last_day_active_pct", lastDay.walkPct + lastDay.peckPct)
             )
         }
         notifyScanEvent(context, "/scan/start", startPayloadObj.toString())
