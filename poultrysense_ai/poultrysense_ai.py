@@ -6216,7 +6216,7 @@ def main():
     print(f"  Android App Connect:  Connect to {local_ip} (or tap Auto-Scan)", flush=True)
     print("=" * 65, flush=True)
 
-    flask_app.run(host='0.0.0.0', port=5000, debug=False, threaded=True)
+    flask_app.run(host='0.0.0.0', port=5000, debug=False, threaded=True, load_dotenv=False)
 
 
 if __name__ == "__main__":

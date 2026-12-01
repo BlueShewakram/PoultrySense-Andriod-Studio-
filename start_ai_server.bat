@@ -30,9 +30,10 @@ if not exist ".\venv\Scripts\python.exe" (
 REM Hardware Optimization for AMD Ryzen 5 3500 & AMD Radeon RX 580 (DirectML)
 set ULTRALYTICS_SKIP_REQUIREMENTS_CHECKS=1
 set YOLO_AUTOINSTALL=False
+set FLASK_SKIP_DOTENV=1
 set POULTRYSENSE_BACKEND=directml
-set OMP_NUM_THREADS=6
-set MKL_NUM_THREADS=6
+set OMP_NUM_THREADS=4
+set MKL_NUM_THREADS=4
 
 REM 3. Launch AI Server
 echo [2/3] Detecting Local LAN IP and Publishing to Cloud Registry...
@@ -57,11 +58,16 @@ echo.
 .\venv\Scripts\python.exe -c "import requests, time; requests.put('https://poultrysense-app-default-rtdb.asia-southeast1.firebasedatabase.app/system_control/ai_server.json', json='on', timeout=3); requests.put('https://poultrysense-app-default-rtdb.asia-southeast1.firebasedatabase.app/system_control/ai_server_ip.json', json={'ip': '%LOCAL_IP%', 'port': 5000, 'status': 'online', 'timestamp': int(time.time()*1000)}, timeout=3)" >nul 2>&1
 
 .\venv\Scripts\python.exe poultrysense_ai.py
+set "AI_EXIT=%ERRORLEVEL%"
 
 .\venv\Scripts\python.exe -c "import requests, time; requests.put('https://poultrysense-app-default-rtdb.asia-southeast1.firebasedatabase.app/system_control/ai_server.json', json='off', timeout=3); requests.put('https://poultrysense-app-default-rtdb.asia-southeast1.firebasedatabase.app/system_control/ai_server_ip.json', json={'ip': '%LOCAL_IP%', 'port': 5000, 'status': 'offline', 'timestamp': int(time.time()*1000)}, timeout=3)" >nul 2>&1
 
-if %ERRORLEVEL% NEQ 0 (
+if %AI_EXIT% NEQ 0 (
     echo.
-    echo [ERROR] AI Server exited with code %ERRORLEVEL%.
+    echo [ERROR] AI Server exited with code %AI_EXIT%.
+    pause
+) else (
+    echo.
+    echo [INFO] AI Server stopped.
     pause
 )
