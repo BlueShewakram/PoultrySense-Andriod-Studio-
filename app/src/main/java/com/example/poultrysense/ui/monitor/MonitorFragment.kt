@@ -33,6 +33,7 @@ import com.example.poultrysense.data.models.BarnZone
 import com.example.poultrysense.data.models.DetectionItem
 import com.example.poultrysense.data.models.DetectionOverlayResponse
 import com.example.poultrysense.data.models.TierLabels
+import com.example.poultrysense.databinding.DialogScanMonitoringSetupBinding
 import com.example.poultrysense.databinding.FragmentMonitorBinding
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
@@ -339,11 +340,7 @@ class MonitorFragment : Fragment() {
                 if (isSessionRunning) {
                     Toast.makeText(ctx, "A scan is already active. Stop it first to continue another batch.", Toast.LENGTH_SHORT).show()
                 } else {
-                    val batch = CheckupSessionManager.getActiveBatches(ctx).firstOrNull { it.batchId == pendingBatchId }
-                    if (batch != null) {
-                        val nextDay = CheckupSessionManager.getNextDayForBatch(ctx, batch.batchId)
-                        showDurationPickerDialog(ctx, batch.batchId, batch.batchName, nextDay)
-                    }
+                    showScanSetupBottomSheet(ctx, preselectedBatchId = pendingBatchId)
                 }
             }
         }
@@ -1070,86 +1067,225 @@ class MonitorFragment : Fragment() {
             val ctx = context ?: return@setOnClickListener
             it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             if (CheckupSessionManager.isSessionActive(ctx)) {
-                finishAndStoreMonitoringSession(ctx)
+                confirmAndStopScan(ctx)
             } else {
-                showBatchChoiceDialog(ctx)
+                showScanSetupBottomSheet(ctx)
             }
         }
         updateSessionUI()
     }
 
-    private fun showBatchChoiceDialog(ctx: Context) {
-        val activeBatches = CheckupSessionManager.getActiveBatches(ctx)
-        if (activeBatches.isEmpty()) {
-            val (batchId, batchName) = CheckupSessionManager.createNewBatch(ctx)
-            showDurationPickerDialog(ctx, batchId, batchName, dayNumber = 1)
-            return
-        }
+    private fun confirmAndStopScan(ctx: Context) {
+        val elapsedSec = CheckupSessionManager.getElapsedSeconds(ctx).coerceAtLeast(0L)
+        val targetHours = (CheckupSessionManager.getDurationMinutes(ctx) / 60).coerceIn(1, 7)
+        val dayNum = CheckupSessionManager.getActiveDayNumber(ctx)
 
-        val options = mutableListOf("Start New Batch (Day 1)")
-        for (batch in activeBatches) {
-            val nextDay = batch.latestDayNumber + 1
-            options.add("Continue ${batch.batchName} • Day $nextDay (Prev: Day ${batch.latestDayNumber} - ${batch.latestVerdict})")
-        }
-
-        MaterialAlertDialogBuilder(ctx)
-            .setTitle("Scan Monitoring")
-            .setItems(options.toTypedArray()) { _, which ->
-                if (which == 0) {
-                    val (batchId, batchName) = CheckupSessionManager.createNewBatch(ctx)
-                    showDurationPickerDialog(ctx, batchId, batchName, dayNumber = 1)
-                } else {
-                    val chosen = activeBatches[which - 1]
-                    val nextDay = CheckupSessionManager.getNextDayForBatch(ctx, chosen.batchId)
-                    showDurationPickerDialog(ctx, chosen.batchId, chosen.batchName, dayNumber = nextDay)
+        if (elapsedSec < 3600L) {
+            val mins = elapsedSec / 60L
+            val secs = elapsedSec % 60L
+            MaterialAlertDialogBuilder(ctx)
+                .setTitle("Stop Day $dayNum Scan Early?")
+                .setMessage(
+                    "Only ${mins}m ${secs}s has been recorded so far (your goal is $targetHours hour${if (targetHours > 1) "s" else ""}).\n\n" +
+                        "If you stop now, what was recorded so far will be saved as Day $dayNum's baseline."
+                )
+                .setNegativeButton("Keep Scanning", null)
+                .setPositiveButton("Stop & Save Day $dayNum") { _, _ ->
+                    finishAndStoreMonitoringSession(ctx)
                 }
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+                .show()
+        } else {
+            finishAndStoreMonitoringSession(ctx)
+        }
     }
 
-    private fun showDurationPickerDialog(
-        ctx: Context,
-        batchId: String,
-        batchName: String,
-        dayNumber: Int
-    ) {
-        val hourOptions = arrayOf(
-            "1 Hour",
-            "2 Hours",
-            "3 Hours",
-            "4 Hours (Recommended)",
-            "5 Hours",
-            "6 Hours",
-            "7 Hours"
-        )
-        var selectedIndex = 3 // Default 4 hours
+    private fun showScanSetupBottomSheet(ctx: Context, preselectedBatchId: String? = null) {
+        val dialog = BottomSheetDialog(ctx)
+        val sheet = DialogScanMonitoringSetupBinding.inflate(layoutInflater)
+        dialog.setContentView(sheet.root)
 
-        MaterialAlertDialogBuilder(ctx)
-            .setTitle("$batchName • Day $dayNumber")
-            .setSingleChoiceItems(hourOptions, selectedIndex) { _, which ->
-                selectedIndex = which
+        val activeBatches = CheckupSessionManager.getActiveBatches(ctx)
+        val barnZone = FarmZoneManager.getActiveZone(ctx)
+        var isNewBatch = preselectedBatchId.isNullOrBlank() || activeBatches.none { it.batchId == preselectedBatchId }
+        var selectedPrevBatch = activeBatches.firstOrNull { it.batchId == preselectedBatchId } ?: activeBatches.firstOrNull()
+        var selectedHours = 4
+
+        val defaultBatchName = CheckupSessionManager.peekDefaultBatchName(ctx)
+        sheet.etBatchName.setText(defaultBatchName)
+
+        fun showInlineWarning(msg: String?) {
+            if (msg.isNullOrBlank()) {
+                sheet.cardValidationBanner.visibility = View.GONE
+            } else {
+                sheet.cardValidationBanner.visibility = View.VISIBLE
+                sheet.tvValidationMessage.text = msg
             }
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Start Scanning") { _, _ ->
-                val hours = selectedIndex + 1
-                val barnZone = FarmZoneManager.getActiveZone(ctx)
-                CheckupSessionManager.startSession(
-                    context = ctx,
-                    durationMinutes = hours * 60,
-                    barnZone = barnZone,
-                    batchId = batchId,
-                    batchName = batchName,
-                    dayNumber = dayNumber
-                )
-                updateSessionUI(isMonitoring = true)
-                Toast.makeText(
-                    ctx,
-                    "Started $batchName Day $dayNumber ($hours hr baseline scan)",
-                    Toast.LENGTH_SHORT
-                ).show()
+        }
+
+        fun refreshBatchModeUI() {
+            val primaryColor = ContextCompat.getColor(ctx, R.color.primary)
+            val textPrimary = ContextCompat.getColor(ctx, R.color.text_primary)
+            val strokeMuted = Color.parseColor("#CBD5E1")
+            val bgGreen = Color.parseColor("#F0FDF4")
+            val bgMuted = Color.parseColor("#F8FAFC")
+
+            if (isNewBatch) {
+                sheet.cardNewBatch.setCardBackgroundColor(bgGreen)
+                sheet.cardNewBatch.strokeColor = primaryColor
+                sheet.cardNewBatch.strokeWidth = (1.8f * resources.displayMetrics.density).toInt()
+                sheet.tvNewBatchTitle.setTextColor(primaryColor)
+
+                sheet.cardContinueBatch.setCardBackgroundColor(bgMuted)
+                sheet.cardContinueBatch.strokeColor = strokeMuted
+                sheet.cardContinueBatch.strokeWidth = (1.2f * resources.displayMetrics.density).toInt()
+                sheet.tvContinueBatchTitle.setTextColor(textPrimary)
+
+                sheet.tilBatchName.visibility = View.VISIBLE
+                sheet.cardSelectedPrevBatch.visibility = View.GONE
+                sheet.btnConfirmStartScan.text = "Start Day 1 Scan ($selectedHours hr${if (selectedHours > 1) "s" else ""})"
+            } else {
+                sheet.cardContinueBatch.setCardBackgroundColor(bgGreen)
+                sheet.cardContinueBatch.strokeColor = primaryColor
+                sheet.cardContinueBatch.strokeWidth = (1.8f * resources.displayMetrics.density).toInt()
+                sheet.tvContinueBatchTitle.setTextColor(primaryColor)
+
+                sheet.cardNewBatch.setCardBackgroundColor(bgMuted)
+                sheet.cardNewBatch.strokeColor = strokeMuted
+                sheet.cardNewBatch.strokeWidth = (1.2f * resources.displayMetrics.density).toInt()
+                sheet.tvNewBatchTitle.setTextColor(textPrimary)
+
+                sheet.tilBatchName.visibility = View.GONE
+                val prev = selectedPrevBatch
+                if (prev != null) {
+                    val nextDay = CheckupSessionManager.getNextDayForBatch(ctx, prev.batchId)
+                    sheet.cardSelectedPrevBatch.visibility = View.VISIBLE
+                    sheet.tvSelectedPrevBatchName.text = "${prev.batchName} • Day $nextDay"
+                    sheet.tvSelectedPrevBatchMeta.text = "Previous: Day ${prev.latestDayNumber} (${prev.latestVerdict})"
+                    sheet.tvChangePrevBatch.visibility = if (activeBatches.size > 1) View.VISIBLE else View.GONE
+                    sheet.btnConfirmStartScan.text = "Start Day $nextDay Scan ($selectedHours hr${if (selectedHours > 1) "s" else ""})"
+                }
             }
-            .show()
+        }
+
+        if (activeBatches.isEmpty()) {
+            sheet.cardContinueBatch.alpha = 0.55f
+            sheet.tvContinueBatchSub.text = "No previous batch yet"
+        }
+
+        sheet.cardNewBatch.setOnClickListener {
+            isNewBatch = true
+            sheet.tilBatchName.error = null
+            showInlineWarning(if (!isStreamReceivingFrames) "Camera is currently offline. Connect your AI Hub so live video and chicken behavior can be recorded." else null)
+            refreshBatchModeUI()
+        }
+
+        sheet.cardContinueBatch.setOnClickListener {
+            if (activeBatches.isEmpty()) {
+                showInlineWarning("No previous batch found yet. Start a New Batch (Day 1) first!")
+                return@setOnClickListener
+            }
+            isNewBatch = false
+            showInlineWarning(if (!isStreamReceivingFrames) "Camera is currently offline. Connect your AI Hub so live video and chicken behavior can be recorded." else null)
+            refreshBatchModeUI()
+        }
+
+        sheet.cardSelectedPrevBatch.setOnClickListener {
+            if (activeBatches.size <= 1) return@setOnClickListener
+            val labels = activeBatches.map { "${it.batchName} (Day ${it.latestDayNumber} • ${it.latestVerdict})" }.toTypedArray()
+            MaterialAlertDialogBuilder(ctx)
+                .setTitle("Select Previous Batch")
+                .setItems(labels) { _, idx ->
+                    selectedPrevBatch = activeBatches[idx]
+                    refreshBatchModeUI()
+                }
+                .show()
+        }
+
+        sheet.chipGroupHours.setOnCheckedStateChangeListener { _, checkedIds ->
+            selectedHours = when (checkedIds.firstOrNull()) {
+                R.id.chipHour1 -> 1
+                R.id.chipHour2 -> 2
+                R.id.chipHour3 -> 3
+                R.id.chipHour4 -> 4
+                R.id.chipHour5 -> 5
+                R.id.chipHour6 -> 6
+                R.id.chipHour7 -> 7
+                else -> 0
+            }
+            sheet.tvDurationHint.text = when (selectedHours) {
+                1 -> "1 hour — quick check (4–7 hours is best for a full daily baseline)."
+                2, 3 -> "$selectedHours hours — short session (4–7 hours is recommended)."
+                in 4..7 -> "$selectedHours hours — recommended for an accurate daily baseline."
+                else -> "Please choose a duration between 1 and 7 hours."
+            }
+            refreshBatchModeUI()
+        }
+
+        // Initial validation / status banner
+        when {
+            !barnZone.hasCamera -> showInlineWarning("No camera is assigned to ${barnZone.barnName}. Please select a barn with a camera first.")
+            !isStreamReceivingFrames -> showInlineWarning("Camera is currently offline. You can still start for testing, or connect your AI Hub first to record live video.")
+            else -> showInlineWarning(null)
+        }
+
+        refreshBatchModeUI()
+
+        sheet.btnCancelSetup.setOnClickListener { dialog.dismiss() }
+
+        sheet.btnConfirmStartScan.setOnClickListener {
+            if (!barnZone.hasCamera) {
+                showInlineWarning("No camera is assigned to ${barnZone.barnName}. Please select a barn with a camera before scanning.")
+                return@setOnClickListener
+            }
+            if (selectedHours !in 1..7) {
+                showInlineWarning("Please select how many hours to scan (1 to 7 hours).")
+                return@setOnClickListener
+            }
+
+            val batchId: String
+            val batchName: String
+            val dayNumber: Int
+
+            if (isNewBatch) {
+                val enteredName = sheet.etBatchName.text?.toString()?.trim().orEmpty()
+                if (enteredName.isBlank()) {
+                    sheet.tilBatchName.error = "Please enter a name for this batch (e.g., Batch #1)."
+                    return@setOnClickListener
+                }
+                sheet.tilBatchName.error = null
+                val (newId, _) = CheckupSessionManager.createNewBatch(ctx, enteredName)
+                batchId = newId
+                batchName = enteredName
+                dayNumber = 1
+            } else {
+                val prev = selectedPrevBatch
+                if (prev == null) {
+                    showInlineWarning("Please choose a previous batch to continue, or switch to New Batch.")
+                    return@setOnClickListener
+                }
+                batchId = prev.batchId
+                batchName = prev.batchName
+                dayNumber = CheckupSessionManager.getNextDayForBatch(ctx, prev.batchId)
+            }
+
+            CheckupSessionManager.startSession(
+                context = ctx,
+                durationMinutes = selectedHours * 60,
+                barnZone = barnZone,
+                batchId = batchId,
+                batchName = batchName,
+                dayNumber = dayNumber
+            )
+            updateSessionUI(isMonitoring = true)
+            Toast.makeText(
+                ctx,
+                "Started $batchName • Day $dayNumber ($selectedHours hr baseline scan)",
+                Toast.LENGTH_SHORT
+            ).show()
+            dialog.dismiss()
+        }
+
+        dialog.show()
     }
 
     private fun updateSessionUI(isMonitoring: Boolean = context?.let { CheckupSessionManager.isSessionActive(it) } ?: false) {

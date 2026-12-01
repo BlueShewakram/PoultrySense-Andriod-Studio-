@@ -136,6 +136,11 @@ object CheckupSessionManager {
         return id
     }
 
+    fun peekDefaultBatchName(context: Context): String {
+        val nextNum = getPrefs(context).getInt(KEY_BATCH_COUNTER, 0) + 1
+        return "Batch #$nextNum"
+    }
+
     fun createNewBatch(context: Context, customName: String? = null): Pair<String, String> {
         val prefs = getPrefs(context)
         val nextNum = prefs.getInt(KEY_BATCH_COUNTER, 0) + 1

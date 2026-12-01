@@ -119,7 +119,11 @@ class HistoryAdapter(
                         try {
                             ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(fullUrl)))
                         } catch (_: Exception) {
-                            Toast.makeText(ctx, "Saved video: ${day.videoPath.ifBlank { fullUrl }}", Toast.LENGTH_LONG).show()
+                            Toast.makeText(
+                                ctx,
+                                "Cannot open video right now. Make sure your AI Hub PC is online on the same Wi-Fi.",
+                                Toast.LENGTH_LONG
+                            ).show()
                         }
                     }
                 } else {

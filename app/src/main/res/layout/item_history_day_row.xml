@@ -51,10 +51,13 @@
         android:id="@+id/tvDayBaseline"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:fontFamily="sans-serif"
+        android:layout_marginTop="8dp"
+        android:background="@color/surface"
+        android:fontFamily="sans-serif-medium"
+        android:paddingHorizontal="10dp"
+        android:paddingVertical="7dp"
         android:text="Baseline: Walk 35% • Peck 25% • Rest 25% • Stand 15%"
-        android:textColor="#334155"
+        android:textColor="#1E293B"
         android:textSize="12sp" />
 
     <TextView
