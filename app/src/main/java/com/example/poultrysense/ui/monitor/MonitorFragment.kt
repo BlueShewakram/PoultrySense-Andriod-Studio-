@@ -344,6 +344,9 @@ class MonitorFragment : Fragment() {
         } else {
             startCameraStream()
         }
+        if (!isStreamReceivingFrames) {
+            attemptCloudIpRecovery()
+        }
         if (ctx != null) {
             val pendingBatchId = CheckupSessionManager.consumePendingContinueBatchId(ctx)
             if (!pendingBatchId.isNullOrBlank()) {
@@ -488,7 +491,8 @@ class MonitorFragment : Fragment() {
                 .firstOrNull { it.isNotBlank() && AiServerScanner.verifyServer(it, apiToken) }
                 ?: return@launch
             if (candidate != currentIp) {
-                ServerPreferences.saveIp(ctx, candidate)
+                val isRemote = candidate == cloud.remoteUrl && candidate != cloud.lanIp
+                ServerPreferences.saveIp(ctx, candidate, isRemoteOverride = isRemote)
                 withContext(Dispatchers.Main) {
                     if (_binding != null) {
                         startCameraStream()

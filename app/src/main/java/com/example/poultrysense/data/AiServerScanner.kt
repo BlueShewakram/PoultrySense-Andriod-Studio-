@@ -38,6 +38,11 @@ object AiServerScanner {
         })
         .build()
 
+    private val remoteHttpClient = OkHttpClient.Builder()
+        .connectTimeout(4500, TimeUnit.MILLISECONDS)
+        .readTimeout(4500, TimeUnit.MILLISECONDS)
+        .build()
+
     /**
      * Hybrid Auto-Discovery for PoultrySense AI Hub:
      * Tries local Wi-Fi first (Saved Endpoint -> Cloud LAN IP -> UDP Beacon -> Gateway -> Subnet Sweep),
@@ -247,6 +252,10 @@ object AiServerScanner {
     fun verifyServer(endpoint: String, apiToken: String = ""): Boolean {
         val clean = endpoint.trim()
         if (clean.isEmpty()) return false
+        val isRemote = clean.startsWith("https://", ignoreCase = true) ||
+            clean.startsWith("http://", ignoreCase = true) ||
+            clean.startsWith("100.")
+        val client = if (isRemote) remoteHttpClient else fastHttpClient
         return try {
             val baseUrl = ServerPreferences.toBaseUrl(clean)
             val builder = Request.Builder().url("$baseUrl/status")
@@ -254,7 +263,7 @@ object AiServerScanner {
                 builder.header("X-API-Key", apiToken)
                 builder.header("Authorization", "Bearer $apiToken")
             }
-            fastHttpClient.newCall(builder.build()).execute().use { response ->
+            client.newCall(builder.build()).execute().use { response ->
                 response.isSuccessful
             }
         } catch (_: Exception) {
