@@ -43,12 +43,22 @@ try:
 except Exception:
     pass
 
-# Suppress Windows modal driver/hardware popup dialogs (e.g. Intel GPU OpenCL DLL on AMD/non-Intel systems)
+# Suppress Windows modal driver/hardware popup dialogs and disable QuickEdit console freeze
 if sys.platform.startswith('win'):
     try:
         import ctypes
+        kernel32 = ctypes.windll.kernel32
         # SEM_FAILCRITICALERRORS (0x0001) | SEM_NOOPENFILEERRORBOX (0x8000)
-        ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x8000)
+        kernel32.SetErrorMode(0x0001 | 0x8000)
+        # Disable QuickEdit Mode (0x0040) so clicking the console never pauses the server
+        STD_INPUT_HANDLE = -10
+        ENABLE_QUICK_EDIT_MODE = 0x0040
+        ENABLE_EXTENDED_FLAGS = 0x0080
+        h_stdin = kernel32.GetStdHandle(STD_INPUT_HANDLE)
+        mode = ctypes.c_uint32()
+        if kernel32.GetConsoleMode(h_stdin, ctypes.byref(mode)):
+            new_mode = (mode.value & ~ENABLE_QUICK_EDIT_MODE) | ENABLE_EXTENDED_FLAGS
+            kernel32.SetConsoleMode(h_stdin, new_mode)
     except Exception:
         pass
 
@@ -4122,6 +4132,14 @@ def select_camera():
 
     if active_cam is None:
         return jsonify({"success": False, "error": "Camera engine not active"}), 503
+
+    if getattr(active_cam, "index", None) == target_idx:
+        return jsonify({
+            "success": True,
+            "active_camera_index": target_idx,
+            "camera_name": f"Camera {target_idx + 1}",
+            "status": "already_active"
+        })
 
     ok = active_cam.switch_camera(target_idx)
     if ok:
