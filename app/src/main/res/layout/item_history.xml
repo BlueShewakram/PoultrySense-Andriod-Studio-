@@ -84,6 +84,46 @@
             android:layout_marginTop="6dp"
             android:orientation="vertical" />
 
+        <!-- Combined Batch Summary & Conclusion (Days 1..N) -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/cardBatchConclusion"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            app:cardBackgroundColor="#F0FDF4"
+            app:cardCornerRadius="14dp"
+            app:cardElevation="0dp"
+            app:strokeColor="#BBF7D0"
+            app:strokeWidth="1dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="12dp">
+
+                <TextView
+                    android:id="@+id/tvBatchConclusionTitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="sans-serif-black"
+                    android:text="Batch Conclusion (Days 1–4)"
+                    android:textColor="@color/primary"
+                    android:textSize="12.5sp" />
+
+                <TextView
+                    android:id="@+id/tvBatchConclusionBody"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:fontFamily="sans-serif"
+                    android:lineSpacingExtra="3dp"
+                    android:text="Combining all days: Flock is healthy."
+                    android:textColor="#1E293B"
+                    android:textSize="12sp" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
         <!-- Batch Action Buttons (Shown while batch is active) -->
         <LinearLayout
             android:id="@+id/layoutBatchActions"

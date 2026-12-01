@@ -5938,10 +5938,10 @@ def camera_loop():
                     "gemini_summary": det.get("gemini_summary", ""),
                     "anomaly_score": det.get("anomaly_score", 0),
                     "behavior": det.get("behavior", ""),
+                    "timestamp_epoch": time.time(),
                     "timestamp": time.strftime("%Y-%m-%d %H:%M:%S")
                 }
-                # Firebase sync disabled to reduce per-frame overhead / inference creep
-                # sync_live_alert_debounced(cid, live_alert_payload)
+                sync_live_alert_debounced(cid, live_alert_payload)
 
         # Dynamic Health Index
         if flock_count > 0:

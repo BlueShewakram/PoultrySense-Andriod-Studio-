@@ -503,11 +503,15 @@ class MainActivity : AppCompatActivity() {
                     summary.contains("dead", ignoreCase = true) ||
                     summary.contains("paralyz", ignoreCase = true)
 
-                // Do not notify for routine warnings if there is no active monitoring session running,
-                // EXCEPT for critical immobility / unable-to-walk / dead alerts which ALWAYS notify immediately!
-                if (!isCriticalImmobile && !CheckupSessionManager.isSessionActive(this@MainActivity)) return
+                val isFlaggedTier = tier.equals("High Concern", ignoreCase = true) ||
+                    tier.equals("Suspicious", ignoreCase = true) ||
+                    severity.equals("Critical", ignoreCase = true) ||
+                    severity.equals("High", ignoreCase = true)
 
-                // Stale verdict check: verify the verdict was generated during this active session
+                // Notify immediately for any flagged chicken (Suspicious/High Concern/Immobile)
+                if (!isCriticalImmobile && !isFlaggedTier && !CheckupSessionManager.isSessionActive(this@MainActivity)) return
+
+                // Stale verdict check: ignore alerts from before an active session started (if a session is running)
                 val sessionStartTime = CheckupSessionManager.getSessionStartTime(this@MainActivity)
                 val verdictEpochSec = (verdict["timestamp_epoch"] as? Number)?.toDouble()
                 if (!isCriticalImmobile && verdictEpochSec != null && sessionStartTime > 0L) {
@@ -544,16 +548,8 @@ class MainActivity : AppCompatActivity() {
             farmAlerts.add(0, alert)
         }
 
-        val isImmediateEmergency = alert.severity == AlertSeverity.CRITICAL && (
-            alert.title.contains("IMMOBILE", ignoreCase = true) ||
-            alert.description.contains("unable to walk", ignoreCase = true) ||
-            alert.description.contains("immobile", ignoreCase = true) ||
-            alert.description.contains("dead", ignoreCase = true)
-        )
-
-        // Dispatch immediate system push notification for Critical or Warning alerts during an active session,
-        // or ALWAYS for critical immobility / unable-to-walk / dead alerts.
-        if ((isImmediateEmergency || CheckupSessionManager.isSessionActive(this)) && (isNew || isUpdatedDesc) && (alert.severity == AlertSeverity.CRITICAL || alert.severity == AlertSeverity.WARNING) && !alert.read && !alert.isResolved) {
+        // Dispatch immediate system push notification whenever any chicken is flagged (Warning or Critical)
+        if ((isNew || isUpdatedDesc) && (alert.severity == AlertSeverity.CRITICAL || alert.severity == AlertSeverity.WARNING) && !alert.read && !alert.isResolved) {
             val verdictKey = "${alert.id}_${alert.description.hashCode()}"
             if (!notifiedVerdicts.contains(verdictKey)) {
                 notifiedVerdicts.add(verdictKey)

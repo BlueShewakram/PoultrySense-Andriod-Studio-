@@ -135,8 +135,75 @@ class HistoryAdapter(
                 layoutBatchDays.addView(row)
             }
 
+            // Combined Batch Summary & Conclusion across Days 1..N
+            bindBatchConclusion(holder, batch)
+
             btnContinueBatch.setOnClickListener { onContinueBatch(batch) }
             btnDoneBatch.setOnClickListener { onDoneBatch(batch) }
+        }
+    }
+
+    private fun bindBatchConclusion(
+        holder: HistoryViewHolder,
+        batch: CheckupSessionManager.BatchGroup
+    ) {
+        val ctx = holder.itemView.context
+        val days = batch.days
+        if (days.isEmpty()) {
+            holder.binding.cardBatchConclusion.visibility = View.GONE
+            return
+        }
+        holder.binding.cardBatchConclusion.visibility = View.VISIBLE
+
+        val dayCount = days.size
+        val firstDay = days.first().dayNumber
+        val lastDay = days.last().dayNumber
+        val rangeLabel = if (dayCount == 1) "Day $firstDay" else "Days $firstDay–$lastDay"
+
+        val perDayTimeline = days.joinToString(" • ") { "Day ${it.dayNumber}: ${it.effectiveDayVerdict}" }
+        val baselines = days.mapNotNull { it.dayBaseline?.takeIf { b -> b.sampleCount > 0 } }
+        val totalFlagged = days.sumOf { it.illCount }
+
+        val hasCritical = days.any { it.effectiveDayVerdict.contains("Critical", ignoreCase = true) }
+        val hasAction = days.any { it.effectiveDayVerdict.contains("Action", ignoreCase = true) }
+        val hasMonitor = days.any { it.effectiveDayVerdict.contains("Monitor", ignoreCase = true) }
+
+        val conclusionLine = when {
+            hasCritical -> "Conclusion: Critical immobility or severe alert detected — inspect the flagged chicken(s) immediately."
+            hasAction || totalFlagged > 0 -> "Conclusion: Attention needed — $totalFlagged flagged bird(s) or significant activity drop observed across $rangeLabel."
+            hasMonitor -> "Conclusion: Monitor closely — mild behavioral dip detected; continue daily scans."
+            dayCount == 1 -> "Conclusion: Day $firstDay baseline saved. Continue Day ${lastDay + 1} tomorrow to track multi-day flock trends."
+            else -> "Conclusion: Combining all $dayCount days, flock behavior remains healthy and consistent."
+        }
+
+        val avgText = if (baselines.isNotEmpty()) {
+            val avgWalk = String.format(Locale.getDefault(), "%.1f", baselines.map { it.walkPct }.average())
+            val avgPeck = String.format(Locale.getDefault(), "%.1f", baselines.map { it.peckPct }.average())
+            val avgRest = String.format(Locale.getDefault(), "%.1f", baselines.map { it.restPct }.average())
+            "\nOverall Avg: Walk $avgWalk% • Peck $avgPeck% • Rest $avgRest%"
+        } else {
+            ""
+        }
+
+        holder.binding.tvBatchConclusionTitle.text = "Combined Summary ($rangeLabel)"
+        holder.binding.tvBatchConclusionBody.text = "$perDayTimeline$avgText\n$conclusionLine"
+
+        when {
+            hasCritical || hasAction -> {
+                holder.binding.cardBatchConclusion.setCardBackgroundColor(android.graphics.Color.parseColor("#FEF2F2"))
+                holder.binding.cardBatchConclusion.strokeColor = android.graphics.Color.parseColor("#FECACA")
+                holder.binding.tvBatchConclusionTitle.setTextColor(ContextCompat.getColor(ctx, R.color.critical))
+            }
+            hasMonitor -> {
+                holder.binding.cardBatchConclusion.setCardBackgroundColor(android.graphics.Color.parseColor("#FFFBEB"))
+                holder.binding.cardBatchConclusion.strokeColor = android.graphics.Color.parseColor("#FDE68A")
+                holder.binding.tvBatchConclusionTitle.setTextColor(ContextCompat.getColor(ctx, R.color.warning))
+            }
+            else -> {
+                holder.binding.cardBatchConclusion.setCardBackgroundColor(android.graphics.Color.parseColor("#F0FDF4"))
+                holder.binding.cardBatchConclusion.strokeColor = android.graphics.Color.parseColor("#BBF7D0")
+                holder.binding.tvBatchConclusionTitle.setTextColor(ContextCompat.getColor(ctx, R.color.primary))
+            }
         }
     }
 
