@@ -96,22 +96,19 @@ object CheckupSessionManager {
 
     // ─── Live Session State ───
 
+    fun isSessionExpired(context: Context): Boolean {
+        val prefs = getPrefs(context)
+        if (!prefs.getBoolean(KEY_IS_ACTIVE, false)) return false
+        val duration = prefs.getInt(KEY_DURATION_MINS, 240)
+        if (duration <= 0) return false
+        val startTime = prefs.getLong(KEY_START_TIME, 0L)
+        val elapsed = (System.currentTimeMillis() - startTime) / 1000L
+        return elapsed >= duration * 60L
+    }
+
     fun isSessionActive(context: Context): Boolean {
         val prefs = getPrefs(context)
-        val active = prefs.getBoolean(KEY_IS_ACTIVE, false)
-        if (!active) return false
-
-        // Check if duration expired (0 means continuous)
-        val duration = prefs.getInt(KEY_DURATION_MINS, 30)
-        if (duration > 0) {
-            val startTime = prefs.getLong(KEY_START_TIME, 0L)
-            val elapsed = (System.currentTimeMillis() - startTime) / 1000L
-            if (elapsed >= duration * 60L) {
-                stopSession(context)
-                return false
-            }
-        }
-        return true
+        return prefs.getBoolean(KEY_IS_ACTIVE, false)
     }
 
     fun getActiveBatchId(context: Context): String =
@@ -658,8 +655,9 @@ object CheckupSessionManager {
     }
 
     private fun sessionCounter(session: ScanSession): Long {
-        return session.sessionNumber.filter { it.isDigit() }.toLongOrNull()
+        return session.id.removePrefix("session-").toLongOrNull()
             ?: session.id.filter { it.isDigit() }.toLongOrNull()
+            ?: session.sessionNumber.filter { it.isDigit() }.toLongOrNull()
             ?: 0L
     }
 

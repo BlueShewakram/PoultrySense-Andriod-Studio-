@@ -3804,14 +3804,16 @@ def detections():
 @flask_app.route('/scan/start', methods=['POST'])
 def scan_start_route():
     """App signals that a diagnostic scan has begun (with optional batch/day/duration)."""
-    data = {}
+    batch_id = ""
+    day_number = 1
+    duration_hours = 4
     try:
         data = request.get_json(force=True, silent=True) or {}
-    except Exception:
+        batch_id = str(data.get("batch_id") or "").strip()
+        day_number = int(data.get("day_number") or 1)
+        duration_hours = int(data.get("duration_hours") or 4)
+    except (TypeError, ValueError, Exception):
         pass
-    batch_id = str(data.get("batch_id") or "").strip()
-    day_number = int(data.get("day_number") or 1)
-    duration_hours = int(data.get("duration_hours") or 4)
     scan_start(batch_id=batch_id, day_number=day_number, duration_hours=duration_hours)
     return jsonify({
         "status": "success",

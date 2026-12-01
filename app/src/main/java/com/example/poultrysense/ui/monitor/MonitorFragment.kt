@@ -884,12 +884,7 @@ class MonitorFragment : Fragment() {
                     message = "Stream offline. Check server connection or retry.",
                     isOfflinePrompt = true
                 )
-                val ctx = context
-                if (ctx != null && CheckupSessionManager.isSessionActive(ctx) && latestAiStatus?.active == false) {
-                    finishAndStoreMonitoringSession(ctx)
-                } else {
-                    updateSessionUI(isMonitoring = false)
-                }
+                updateSessionUI()
             }
         }
     }
@@ -908,12 +903,7 @@ class MonitorFragment : Fragment() {
                 binding.tvZoneBirdsVal.text = "--"
                 binding.rowTrackSubject1.visibility = View.GONE
                 binding.rowTrackSubject2.visibility = View.GONE
-                val ctx = context
-                if (ctx != null && CheckupSessionManager.isSessionActive(ctx) && latestAiStatus?.active == false) {
-                    finishAndStoreMonitoringSession(ctx)
-                } else {
-                    updateSessionUI(isMonitoring = false)
-                }
+                updateSessionUI()
             }
         }
     }
@@ -1198,8 +1188,11 @@ class MonitorFragment : Fragment() {
             while (isActive) {
                 val ctx = context ?: break
                 if (_binding != null && CheckupSessionManager.isSessionActive(ctx)) {
+                    if (CheckupSessionManager.isSessionExpired(ctx)) {
+                        finishAndStoreMonitoringSession(ctx)
+                        break
+                    }
                     val elapsedSec = CheckupSessionManager.getElapsedSeconds(ctx).coerceAtLeast(0L)
-                    val remainingSec = CheckupSessionManager.getRemainingSeconds(ctx)
                     val h = elapsedSec / 3600
                     val m = (elapsedSec % 3600) / 60
                     val s = elapsedSec % 60
@@ -1207,10 +1200,6 @@ class MonitorFragment : Fragment() {
                         String.format(Locale.getDefault(), "%02d:%02d:%02d", h, m, s)
                     } else {
                         String.format(Locale.getDefault(), "%02d:%02d", m, s)
-                    }
-                    if (remainingSec == 0L) {
-                        finishAndStoreMonitoringSession(ctx)
-                        break
                     }
                 } else {
                     updateSessionUI(isMonitoring = false)
