@@ -581,6 +581,17 @@ def scan_start(batch_id="", day_number=1, duration_hours=4, prev_baseline=None):
     global _scan_observation_epoch
     _scan_observation_epoch = time.time()
 
+    if monitoring_service is not None:
+        try:
+            monitoring_service.start_scan(
+                eff_batch,
+                eff_day,
+                eff_hours,
+                timestamp=_scan_observation_epoch,
+            )
+        except Exception as exc:
+            print(f"[MONITOR] Notice starting persistent scan: {exc}")
+
     behavior_history.records.clear()
     behavior_history.baselines.clear()
     track_histories.clear()
@@ -821,6 +832,13 @@ def scan_stop(barn_name=""):
 
     threading.Thread(target=_async_sms, daemon=True).start()
 
+    monitoring_result = {}
+    if monitoring_service is not None:
+        try:
+            monitoring_result = monitoring_service.finish_scan(timestamp=time.time())
+        except Exception as exc:
+            print(f"[MONITOR] Notice finishing persistent scan: {exc}")
+
     ill_count = warnings + alerts
     healthy_count = max(0, total - ill_count)
     summary = {
@@ -838,7 +856,11 @@ def scan_stop(barn_name=""):
         "video_path": rel_vid_path,
         "video_url": firebase_vid_url or local_vid_route,
         "sms_sent": True,
-        "chicken_details": chickens_copy
+        "chicken_details": chickens_copy,
+        "monitoring": monitoring_result.get("day_status", {}),
+        "monitoring_day": monitoring_result.get("day", {}),
+        "monitoring_baselines": monitoring_result.get("baseline_updates", {}),
+        "persistent_identities": monitoring_service.get_identities() if monitoring_service is not None else []
     }
     print(f"[SCAN] Day {day_number} Complete ({day_verdict}) — {total} birds, {warnings} warnings, {alerts} alerts, "
           f"video={rel_vid_path or 'none'}")
@@ -1057,7 +1079,10 @@ DEBUG_TRACK = os.environ.get("POULTRYSENSE_DEBUG_TRACK", "").strip().lower() in 
 # work instead of allowing a backlog to consume all available compute.
 CLASSIFIER_INTERVAL_SEC = float(os.environ.get("POULTRYSENSE_CLASSIFIER_INTERVAL_SEC", "6.0"))
 HEALTH_CLASSIFIER_INTERVAL_SEC = float(os.environ.get("POULTRYSENSE_HEALTH_CLASSIFIER_INTERVAL_SEC", "15.0"))
-BEHAVIOR_HISTORY_SAMPLE_SEC = float(os.environ.get("POULTRYSENSE_HISTORY_SAMPLE_SEC", "999.0"))
+# Sampling cadence for the rolling 3-minute behavior history. 2 Hz is enough
+# for a farm-health alert and keeps the per-frame work bounded; the old 999 s
+# value meant the history was effectively never refreshed.
+BEHAVIOR_HISTORY_SAMPLE_SEC = max(0.5, float(os.environ.get("POULTRYSENSE_HISTORY_SAMPLE_SEC", "2.0")))
 classification_queue = queue.Queue(maxsize=2)
 classification_lock = threading.Lock()
 behavior_history_sample_times = {}
@@ -1066,6 +1091,33 @@ behavior_baseline_cache = {}
 
 # Limit active tracked subjects: fixed system capacity for 10 chickens
 MAX_TRACKED_CHICKENS = int(os.environ.get("POULTRYSENSE_MAX_TRACKED_CHICKENS", "10"))
+
+# --- Persistent individual monitoring (identity, daily stats, 7-day baseline, alerts) ---
+# Everything is opt-out so an older deployment can disable it with
+# POULTRYSENSE_MONITORING=0. Data is written atomically beside the server.
+MONITORING_ENABLED = os.environ.get("POULTRYSENSE_MONITORING", "1").strip().lower() not in {"0", "false", "no"}
+MONITORING_DIR = os.environ.get(
+    "POULTRYSENSE_MONITORING_DIR", os.path.join(SCRIPT_DIR, "data", "monitoring")
+)
+MONITORING_ENROLL_DIR = os.environ.get(
+    "POULTRYSENSE_ENROLL_DIR", os.path.join(SCRIPT_DIR, "enroll")
+)
+APPEARANCE_SAMPLE_SEC = max(0.25, float(os.environ.get("POULTRYSENSE_APPEARANCE_SAMPLE_SEC", "0.75")))
+monitoring_service = None
+if MONITORING_ENABLED:
+    try:
+        from monitoring.service import MonitoringService  # noqa: E402
+
+        monitoring_service = MonitoringService(
+            MONITORING_DIR,
+            sample_interval_sec=BEHAVIOR_HISTORY_SAMPLE_SEC,
+            appearance_sample_sec=APPEARANCE_SAMPLE_SEC,
+            enroll_dir=MONITORING_ENROLL_DIR,
+        )
+        print(f"[MONITOR] Persistent monitoring ready at {MONITORING_DIR}")
+    except Exception as _monitoring_exc:
+        print(f"[MONITOR] Disabled: {_monitoring_exc}")
+        monitoring_service = None
 
 # --- Camera Configuration ---
 # Camera index: 1 = external USB camera ("HD Camera")
@@ -3213,6 +3265,13 @@ def purge_display_id_data(disp_id):
     display_coasting_boxes.pop(disp_id, None)
     track_appearance_profiles.pop(disp_id, None)
     track_behavior_smoothers.pop(disp_id, None)
+    if monitoring_service is not None:
+        try:
+            # A recycled display slot must not inherit the previous bird's
+            # persistent identity; the next crop has to resolve again.
+            monitoring_service.forget_display(disp_id)
+        except Exception:
+            pass
     if disp_id in behavior_history.records:
         del behavior_history.records[disp_id]
     if disp_id in behavior_history.baselines:
@@ -3266,6 +3325,11 @@ def reset_all_tracking_state():
     gemini_escalator.chicken_summaries.clear()
     gemini_escalator.active_alerts.clear()
     reset_global_cooldown()
+    if monitoring_service is not None:
+        try:
+            monitoring_service.reset_session()
+        except Exception as exc:
+            print(f"[MONITOR] Notice resetting persistent session: {exc}")
     with _scan_lock:
         _scan_state["seen_ids"].clear()
         _scan_state["warning_ids"].clear()
@@ -4009,6 +4073,35 @@ def scan_stop_route():
         pass
     summary = scan_stop(barn_name)
     return jsonify({"status": "success", **summary}), 200
+
+
+@flask_app.route('/monitoring/status')
+def monitoring_status_route():
+    """Persistent identity, baseline, and active-alert summary."""
+    if monitoring_service is None:
+        return jsonify({"status": "disabled", "error": "persistent monitoring is disabled"}), 503
+    return jsonify({"status": "success", **monitoring_service.get_status()})
+
+
+@flask_app.route('/monitoring/identities')
+def monitoring_identities_route():
+    if monitoring_service is None:
+        return jsonify({"status": "disabled", "error": "persistent monitoring is disabled"}), 503
+    return jsonify({"status": "success", "identities": monitoring_service.get_identities()})
+
+
+@flask_app.route('/monitoring/baseline')
+def monitoring_baseline_route():
+    if monitoring_service is None:
+        return jsonify({"status": "disabled", "error": "persistent monitoring is disabled"}), 503
+    return jsonify({"status": "success", "baselines": monitoring_service.get_baselines()})
+
+
+@flask_app.route('/monitoring/alerts')
+def monitoring_alerts_route():
+    if monitoring_service is None:
+        return jsonify({"status": "disabled", "error": "persistent monitoring is disabled"}), 503
+    return jsonify({"status": "success", "alerts": monitoring_service.get_alerts()})
 
 
 @flask_app.route('/api/alerts')
@@ -5216,9 +5309,22 @@ def camera_loop():
                 cx = (box[0] + box[2]) / 2.0
                 cy = (box[1] + box[3]) / 2.0
 
-                # Crop for visual biometric appearance profiling (wings, size, plumage patterns)
-                # Disabled per-frame profiling to keep inference low/stable over long runs.
+                # Crop for visual biometric appearance profiling. Sampling is
+                # throttled (0.75 s by default) so the tracker keeps a real
+                # crop for ID association without paying for it every frame.
                 c_crop = None
+                if monitoring_service is not None and monitoring_service.should_sample_appearance(
+                    raw_id, timestamp=curr_time
+                ):
+                    try:
+                        bx1 = max(0, int(box[0]))
+                        by1 = max(0, int(box[1]))
+                        bx2 = min(frame.shape[1], int(box[2]))
+                        by2 = min(frame.shape[0], int(box[3]))
+                        if (bx2 - bx1) >= 32 and (by2 - by1) >= 32:
+                            c_crop = frame[by1:by2, bx1:bx2].copy()
+                    except Exception:
+                        c_crop = None
 
                 # 1. Debounce & Spatial Re-ID Check
                 # If this candidate is near an existing chicken, it inherits confirmed status immediately
@@ -5252,7 +5358,6 @@ def camera_loop():
 
                 # 2. Spatial/Appearance-Predictive Display ID allocation
                 # ONLY allocated to CONFIRMED tracks!
-                c_crop = None
                 display_id = assign_display_id(raw_id, cx=cx, cy=cy, box=box, crop=c_crop)
                 if display_id is None:
                     no_slot_dropped += 1
@@ -5860,7 +5965,7 @@ def camera_loop():
                         f"{int(stationary_sec)}s (motion {motion:.2f}). Immediate inspection required!"
                     )
 
-            detection_list.append({
+            det_entry = {
                 "track_id": display_id,
                 "class": "chicken",
                 "confidence": round(conf, 2),
@@ -5882,7 +5987,29 @@ def camera_loop():
                 "observed_sec": round(elapsed_obs, 1),
                 "stationary_sec": round(stationary_sec, 1),
                 "bbox": [x1, y1, x2, y2]
-            })
+            }
+
+            # Persistent identity + alert state. Additive fields only; an
+            # exception here must never break the frame loop.
+            if monitoring_service is not None:
+                try:
+                    monitoring_result = monitoring_service.observe(
+                        display_id,
+                        det_entry,
+                        crop=c_crop,
+                        box=box,
+                        timestamp=curr_time,
+                    )
+                    det_entry["identity_id"] = monitoring_result.get("identity_id")
+                    det_entry["identity_label"] = monitoring_result.get("identity_label")
+                    det_entry["identity_confidence"] = monitoring_result.get("identity_confidence", 0.0)
+                    det_entry["identity_reliable"] = monitoring_result.get("identity_reliable", False)
+                    det_entry["persistent_alert_state"] = monitoring_result.get("alert_state", "Unknown")
+                    det_entry["persistent_alert_active"] = monitoring_result.get("alert_active", False)
+                except Exception:
+                    pass
+
+            detection_list.append(det_entry)
 
         flock_count = len(detection_list)
 

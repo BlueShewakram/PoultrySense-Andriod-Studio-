@@ -14,6 +14,10 @@ fuse_score: true
 # BoT-SORT specifics
 gmc_method: sparseOptFlow
 
+# Tracker-level ReID stays OFF deliberately. `model: auto` consumes the
+# detector's backbone features, which are not exposed reliably through the
+# DirectML/OpenVINO backend used here. Appearance association is performed by
+# the persistent identity layer from real crops (see monitoring/identity.py).
 with_reid: false
 model: auto
 proximity_thresh: 0.50

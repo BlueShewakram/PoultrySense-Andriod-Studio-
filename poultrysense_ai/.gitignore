@@ -21,6 +21,13 @@ __pycache__/
 # Logs
 *.log
 
+# Runtime monitoring state (identities, baselines, alerts, daily records)
+data/monitoring/
+# Local enrollment photos for verified chickens
+enroll/
+# Ad-hoc unittest output captured during local runs
+tests/.*_run.txt
+
 # OS
 .DS_Store
 Thumbs.db

@@ -76,6 +76,13 @@ class ScanStartResetTests(unittest.TestCase):
         ps._scan_observation_epoch = 0.0
         ps._scan_state["active"] = False
         ps._scan_state["started_at"] = 0.0
+        # scan_start also opens a persistent monitoring session. Close it so a
+        # test run cannot leave a fake active scan for the real server.
+        if getattr(ps, "monitoring_service", None) is not None:
+            try:
+                ps.monitoring_service.reset_session()
+            except Exception:
+                pass
 
     def test_scan_start_clears_evidence_but_keeps_identity(self):
         ps.track_first_seen[3] = 111.0
