@@ -214,6 +214,25 @@ DAYTIME_RECUMBENT_THRESHOLD_SEC = float(os.environ.get("DAYTIME_RECUMBENT_THRESH
 GEMINI_TRIGGER_STATIONARY_SEC = float(os.environ.get("POULTRYSENSE_STATIONARY_TRIGGER_SEC", "20.0"))
 OBSERVATION_WINDOW = float(os.environ.get("POULTRYSENSE_OBSERVATION_WINDOW", "20.0"))
 
+# High-risk visual sickness can escalate before the normal 20 s calibration
+# window, but never on a single frame. A bird whose health classifier reports
+# >= 70% unhealthy must still have been observed for 10 s and be stationary for
+# 10 s (see the sustained-anomaly gate below). Normal birds keep the full window.
+EARLY_HIGH_RISK_UNHEALTHY_PROB = 0.70
+EARLY_HIGH_RISK_OBS_WINDOW = float(
+    os.environ.get("POULTRYSENSE_EARLY_HIGH_RISK_OBS_WINDOW", "10.0")
+)
+
+# Queue limits: cap memory and never send a stale frame to Gemini.
+VERDICT_QUEUE_MAXSIZE = int(os.environ.get("POULTRYSENSE_VERDICT_QUEUE_MAXSIZE", "8"))
+VERDICT_MAX_CROP_AGE_SEC = float(
+    os.environ.get("POULTRYSENSE_VERDICT_MAX_CROP_AGE_SEC", "30.0")
+)
+# A failed Gemini call must not burn the full 15-minute per-bird window.
+FAILED_VERDICT_RETRY_BACKOFF_SEC = float(
+    os.environ.get("POULTRYSENSE_FAILED_VERDICT_BACKOFF_SEC", "60.0")
+)
+
 _last_global_alert_timestamp = 0.0
 _last_global_sms_timestamp = 0.0
 _last_alert_timestamp_by_id = {}   # display_id -> timestamp of that bird's last Gemini query
@@ -268,6 +287,53 @@ def record_global_alert(timestamp=None, track_id=None):
 def record_track_alert(track_id, timestamp=None):
     """Records a Gemini query for one chicken without touching the other birds."""
     record_global_alert(timestamp=timestamp, track_id=track_id)
+
+
+def record_track_failure(track_id, timestamp=None, backoff_sec=None):
+    """Short retry window after a failed Gemini call.
+
+    The per-bird window is normally the full cooldown, but a network/API
+    failure is not evidence about the bird. Re-stamp the window so only
+    ``backoff_sec`` remains, then let the next sustained anomaly retry.
+    """
+    if timestamp is None:
+        timestamp = time.time()
+    if backoff_sec is None:
+        backoff_sec = FAILED_VERDICT_RETRY_BACKOFF_SEC
+    backoff_sec = max(0.0, float(backoff_sec))
+    with _global_cooldown_lock:
+        # remaining = GLOBAL - (now - last)  ->  last = now - (GLOBAL - backoff)
+        _last_alert_timestamp_by_id[track_id] = timestamp - max(
+            0.0, GLOBAL_ALERT_COOLDOWN_SEC - backoff_sec
+        )
+
+
+def verdict_request_is_stale(enqueued_at, now=None, max_age=None):
+    """True when a queued crop is too old to be worth sending to Gemini."""
+    if now is None:
+        now = time.time()
+    if max_age is None:
+        max_age = VERDICT_MAX_CROP_AGE_SEC
+    return (float(now) - float(enqueued_at)) > float(max_age)
+
+
+def evaluation_window_open(elapsed_obs, unhealthy_prob, is_sim=False):
+    """Whether the anomaly/Gemini gate may open for this bird this frame.
+
+    Normal birds keep the full OBSERVATION_WINDOW calibration. A bird whose
+    classifier already reports >= 70% unhealthy may open at the shorter
+    early high-risk window. Simulation keeps its existing observation gate.
+    """
+    # Simulation keeps its existing gate; the 4 s simulator thresholds below
+    # only apply after the observation window has opened.
+    if is_sim:
+        return elapsed_obs >= OBSERVATION_WINDOW
+    if (
+        unhealthy_prob is not None
+        and unhealthy_prob >= EARLY_HIGH_RISK_UNHEALTHY_PROB
+    ):
+        return elapsed_obs >= EARLY_HIGH_RISK_OBS_WINDOW
+    return elapsed_obs >= OBSERVATION_WINDOW
 
 def reset_global_cooldown():
     """Clears every cooldown: the system-wide gap and all per-chicken windows."""
@@ -604,9 +670,13 @@ def scan_start(batch_id="", day_number=1, duration_hours=4, prev_baseline=None):
     if requests is not None:
         try:
             requests.delete(f"{FIREBASE_DATABASE_URL}/active_alerts.json", timeout=3)
-            print("[Firebase] ✓ Cleared active_alerts node for fresh scan.")
+            requests.delete(f"{FIREBASE_DATABASE_URL}/persistent_alerts.json", timeout=3)
+            with _persistent_alert_sync_lock:
+                _persistent_alert_synced_ids.clear()
+                _persistent_alert_payload_cache.clear()
+            print("[Firebase] ✓ Cleared active_alerts and persistent_alerts nodes for fresh scan.")
         except Exception as e:
-            print(f"[Firebase] Notice clearing active_alerts: {e}")
+            print(f"[Firebase] Notice clearing alert nodes: {e}")
 
     print("[SCAN] Session started — per-bird evidence cleared; cumulative details active.")
 
@@ -953,6 +1023,130 @@ def sync_live_alert_debounced(cid, payload):
             sync_verdict_to_firebase(payload)
         threading.Thread(target=_bg, daemon=True).start()
 
+_persistent_alert_synced_ids = set()
+_persistent_alert_payload_cache = {}
+_persistent_alert_sync_lock = threading.Lock()
+_last_persistent_alert_sync = 0.0
+
+_PERSISTENT_STATE_SEVERITY = {
+    "Monitor": "Medium",
+    "Needs Attention": "High",
+    "Critical Alert": "Critical",
+}
+_PERSISTENT_STATE_TIER = {
+    "Monitor": "Monitor",
+    "Needs Attention": "Suspicious",
+    "Critical Alert": "High Concern",
+}
+
+
+def build_persistent_alert_payload(record, identity_label=None, now=None):
+    """One identity-keyed alert document for Firebase / persistent_alerts.
+
+    The app can therefore reconstruct the alert from the stable identity, not
+    from a recycled tracker display slot.
+    """
+    now = time.time() if now is None else float(now)
+    identity_id = str(record.get("identity_id") or "")
+    state = record.get("state", "Monitor")
+    last_seen = float(record.get("last_seen", 0.0) or 0.0)
+    since = float(record.get("since", now) or now)
+    data_sufficient = bool(record.get("data_sufficient", True))
+    review_required = (
+        not data_sufficient
+        and last_seen > 0.0
+        and (now - last_seen) >= PERSISTENT_ALERT_REVIEW_SEC
+    )
+    return {
+        "identity_id": identity_id,
+        "identity_label": identity_label or identity_id,
+        "alert_state": state,
+        "state": state,
+        "severity": _PERSISTENT_STATE_SEVERITY.get(state, "Medium"),
+        "anomaly_tier": _PERSISTENT_STATE_TIER.get(state, "Monitor"),
+        "reason": f"Persistent monitoring: {state}",
+        "gemini_summary": f"Persistent monitoring: {state}",
+        "gemini_evaluated": False,
+        "verdict_source": "persistent_monitoring",
+        "source": "persistent_monitoring",
+        "data_sufficient": data_sufficient,
+        "review_required": review_required,
+        "alert_since_epoch": since,
+        "last_seen_epoch": last_seen,
+        "timestamp_epoch": now,
+        "timestamp": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(since)),
+    }
+
+
+def _sync_persistent_alerts_now():
+    """Synchronous diff sync. Called from a background thread only."""
+    service = monitoring_service
+    req = requests
+    if service is None or req is None:
+        return
+    try:
+        active = service.get_alerts()
+        labels = {
+            item.get("identity_id"): item.get("label")
+            for item in service.get_identities()
+        }
+    except Exception:
+        return
+
+    now = time.time()
+    active_ids = set()
+    for record in active:
+        identity_id = record.get("identity_id")
+        if not identity_id:
+            continue
+        active_ids.add(identity_id)
+        payload = build_persistent_alert_payload(
+            record, identity_label=labels.get(identity_id), now=now
+        )
+        cache_key = (
+            payload["alert_state"],
+            payload["data_sufficient"],
+            payload["review_required"],
+            int(payload["alert_since_epoch"]),
+        )
+        with _persistent_alert_sync_lock:
+            if _persistent_alert_payload_cache.get(identity_id) == cache_key:
+                continue
+        url = f"{FIREBASE_DATABASE_URL}/persistent_alerts/{identity_id}.json"
+        try:
+            req.put(url, json=payload, timeout=3)
+            with _persistent_alert_sync_lock:
+                _persistent_alert_payload_cache[identity_id] = cache_key
+        except Exception:
+            pass
+
+    with _persistent_alert_sync_lock:
+        recovered = _persistent_alert_synced_ids - active_ids
+    for identity_id in recovered:
+        url = f"{FIREBASE_DATABASE_URL}/persistent_alerts/{identity_id}.json"
+        try:
+            req.delete(url, timeout=3)
+        except Exception:
+            pass
+        with _persistent_alert_sync_lock:
+            _persistent_alert_payload_cache.pop(identity_id, None)
+
+    with _persistent_alert_sync_lock:
+        _persistent_alert_synced_ids.clear()
+        _persistent_alert_synced_ids.update(active_ids)
+
+
+def sync_persistent_alerts_to_firebase(force=False):
+    """Throttled, non-blocking push of identity-keyed monitoring alerts."""
+    global _last_persistent_alert_sync
+    now = time.time()
+    with _persistent_alert_sync_lock:
+        if not force and (now - _last_persistent_alert_sync) < PERSISTENT_ALERT_SYNC_SEC:
+            return
+        _last_persistent_alert_sync = now
+    threading.Thread(target=_sync_persistent_alerts_now, daemon=True).start()
+
+
 TRACKER_NAME = os.environ.get("POULTRYSENSE_TRACKER", "botsort").strip().lower()
 TRACKER_YAML = os.path.join(SCRIPT_DIR, "pipeline", TRACKER_NAME + ".yaml")
 if not os.path.exists(TRACKER_YAML):
@@ -1103,6 +1297,8 @@ MONITORING_ENROLL_DIR = os.environ.get(
     "POULTRYSENSE_ENROLL_DIR", os.path.join(SCRIPT_DIR, "enroll")
 )
 APPEARANCE_SAMPLE_SEC = max(0.25, float(os.environ.get("POULTRYSENSE_APPEARANCE_SAMPLE_SEC", "0.75")))
+PERSISTENT_ALERT_SYNC_SEC = float(os.environ.get("POULTRYSENSE_PERSISTENT_ALERT_SYNC_SEC", "5.0"))
+PERSISTENT_ALERT_REVIEW_SEC = float(os.environ.get("POULTRYSENSE_ALERT_REVIEW_SEC", str(24 * 3600)))
 monitoring_service = None
 if MONITORING_ENABLED:
     try:
@@ -1458,7 +1654,12 @@ class GeminiVerdictEngine:
         # Sequential verdict queue: one Gemini query at a time, no main-loop blocking,
         # no artificial 20 s gap, no global _query_in_progress flag. Every flagged
         # bird gets checked in order; per-bird 15-min cooldown still prevents dupes.
-        self._verdict_queue = queue.Queue()
+        self._verdict_queue = queue.Queue(maxsize=VERDICT_QUEUE_MAXSIZE)
+        # Track IDs that are queued OR currently being evaluated. A second
+        # trigger for the same bird while it is pending is dropped, so the
+        # queue can never fill with duplicates.
+        self._pending_track_ids = set()
+        self._queue_lock = threading.Lock()
         self._worker_thread = threading.Thread(target=self._verdict_queue_worker, daemon=True)
         self._worker_thread.start()
 
@@ -1528,10 +1729,22 @@ class GeminiVerdictEngine:
         """
         # 1. Per-chicken cooldown — one bird's alert never silences the flock.
         if is_track_cooldown_active(track_id, curr_time):
-            return
+            return False
 
-        # 2. Stamp this bird's window now, so the cooldown starts when we ask,
-        #    not when Gemini answers.
+        # 2. One pending/running request per bird. Cooldown normally covers
+        #    this, but an expired cooldown while the worker is still busy must
+        #    not enqueue a duplicate.
+        with self._queue_lock:
+            if track_id in self._pending_track_ids:
+                return False
+            if self._verdict_queue.full():
+                print(f"[Gemini] Queue full ({VERDICT_QUEUE_MAXSIZE}); dropping request for Chicken #{track_id}.")
+                return False
+            self._pending_track_ids.add(track_id)
+
+        # 3. Stamp this bird's window now, so the cooldown starts when we ask,
+        #    not when Gemini answers. A failed call re-stamps a short backoff
+        #    in _verdict_worker.
         record_track_alert(track_id, curr_time)
 
         # The crop is copied into the background queue. Disk encoding happens in
@@ -1540,11 +1753,21 @@ class GeminiVerdictEngine:
             snapshot_path = os.path.join(SCRIPT_DIR, f"flagged_chicken_{track_id}.jpg")
         snapshot_crop = crop.copy() if crop is not None and crop.size > 0 else None
 
-        # 3. Enqueue for the sequential background worker (non-blocking).
-        self._verdict_queue.put((
-            track_id, stats, baseline, anomaly_info, snapshot_path, snapshot_crop,
-            curr_time, is_isolated, stationary_sec, abnormal_flags, behavior_label
-        ))
+        # 4. Enqueue for the sequential background worker (non-blocking).
+        try:
+            self._verdict_queue.put_nowait((
+                track_id, stats, baseline, anomaly_info, snapshot_path, snapshot_crop,
+                curr_time, is_isolated, stationary_sec, abnormal_flags, behavior_label
+            ))
+        except queue.Full:
+            with self._queue_lock:
+                self._pending_track_ids.discard(track_id)
+            # Do not leave a cooldown stamped for a request that never ran.
+            with _global_cooldown_lock:
+                _last_alert_timestamp_by_id.pop(track_id, None)
+            print(f"[Gemini] Queue full ({VERDICT_QUEUE_MAXSIZE}); dropping request for Chicken #{track_id}.")
+            return False
+        return True
 
     def _verdict_queue_worker(self):
         """Single background worker: drains the verdict queue sequentially so every
@@ -1554,9 +1777,14 @@ class GeminiVerdictEngine:
                 item = self._verdict_queue.get(timeout=1.0)
             except Exception:
                 continue
+            track_id = item[0]
             try:
                 (track_id, stats, baseline, anomaly_info, snapshot_path, snapshot_crop,
                  curr_time, is_isolated, stationary_sec, abnormal_flags, behavior_label) = item
+                if verdict_request_is_stale(curr_time):
+                    print(f"[Gemini] Dropping stale request for Chicken #{track_id} "
+                          f"({time.time() - curr_time:.0f}s old).")
+                    continue
                 if snapshot_crop is not None:
                     try:
                         cv2.imwrite(snapshot_path, snapshot_crop)
@@ -1569,6 +1797,8 @@ class GeminiVerdictEngine:
             except Exception as ex:
                 print(f"[Gemini] Verdict worker error: {ex}")
             finally:
+                with self._queue_lock:
+                    self._pending_track_ids.discard(track_id)
                 self._verdict_queue.task_done()
             # small polite gap between Gemini calls
             time.sleep(1.0)
@@ -1598,8 +1828,14 @@ class GeminiVerdictEngine:
 
             flags_summary = ", ".join(abnormal_flags) if abnormal_flags else "Flagged behavioral anomaly"
 
-            # Default local heuristic fallback
+            # Default local heuristic fallback. This is explicitly NOT a Gemini
+            # verdict; the app must be able to tell them apart.
             gemini_evaluated = False
+            gemini_failure_reason = ""
+            if self.client is None:
+                gemini_failure_reason = "Gemini client unavailable"
+            elif not os.path.exists(snapshot_path):
+                gemini_failure_reason = "Snapshot missing"
             verdict_severity = "Low" if score < 30 else ("Medium" if score < 60 else ("High" if score < 80 else "Critical"))
             verdict_reason = f"Chicken #{track_id} flagged: {flags_summary} (Local score: {score}%)."
             verdict_farmer_action = "Continue monitoring flock; ensure adequate ventilation and clean water."
@@ -1708,7 +1944,11 @@ class GeminiVerdictEngine:
                         print(f"[Gemini {used_model}] ✓ Verdict for Chicken #{track_id}: {verdict_severity} — {verdict_reason}")
 
                 except Exception as ex:
+                    gemini_failure_reason = f"Gemini API error: {ex}"
                     print(f"[Gemini] API error for Chicken #{track_id}: {ex}")
+
+                if not gemini_evaluated and not gemini_failure_reason:
+                    gemini_failure_reason = "Gemini returned no parsable verdict"
 
             # Semantic consistency guard: if Gemini's diagnostic reason explicitly confirms the bird is healthy,
             # alert, or shows no signs of illness, enforce severity = 'Low' to eliminate false alarms!
@@ -1768,6 +2008,8 @@ class GeminiVerdictEngine:
                 "humidity": curr_hum,
                 "climate": climate_str,
                 "gemini_evaluated": gemini_evaluated,
+                "verdict_source": "gemini" if gemini_evaluated else "local_fallback",
+                "gemini_failure_reason": "" if gemini_evaluated else gemini_failure_reason,
                 "timestamp": curr_time
             }
 
@@ -1793,6 +2035,8 @@ class GeminiVerdictEngine:
                 "humidity": curr_hum,
                 "climate": climate_str,
                 "gemini_evaluated": gemini_evaluated,
+                "verdict_source": "gemini" if gemini_evaluated else "local_fallback",
+                "gemini_failure_reason": "" if gemini_evaluated else gemini_failure_reason,
                 "model": self.model_name,
                 "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "timestamp_epoch": time.time()
@@ -1810,11 +2054,16 @@ class GeminiVerdictEngine:
 
             # 2. No per-bird SMS here. The farmer gets one summary SMS when the
             #    scan completes (see scan_stop), so a noisy minute cannot spam them.
-            # 3. The cooldown was stamped when the query launched, so the window
-            #    starts at request time rather than at response time.
+            # 3. A successful Gemini call keeps the full per-bird cooldown. A
+            #    failed/missing-image call only gets a short retry backoff, so
+            #    one network error cannot hide a sick bird for 15 minutes.
+            if not gemini_evaluated:
+                record_track_failure(track_id)
 
         finally:
             pass
+
+        return alert_obj
 
     def get_verdict(self, track_id):
         """Returns the latest Gemini verdict for a chicken, or None if not yet evaluated."""
@@ -3562,6 +3811,25 @@ class TemporalBehaviorFilter:
         return self.current_state
 
 
+def make_display_item(display_id, box, conf, raw_id, cx, cy, crop=None, is_coasting=False):
+    """Build one display item with its own crop.
+
+    The crop MUST travel with the item. The detection loop used to keep a
+    single ``c_crop`` variable that pointed at the last chicken processed,
+    so an earlier bird could be matched to a later bird's appearance.
+    """
+    return {
+        "display_id": display_id,
+        "box": box,
+        "conf": conf,
+        "raw_id": raw_id,
+        "cx": cx,
+        "cy": cy,
+        "crop": crop,
+        "is_coasting": is_coasting,
+    }
+
+
 def assign_display_id(raw_id, cx=None, cy=None, box=None, crop=None):
     """Guarantees consistent Chicken IDs (#1 to #3 in simulation, up to #10 in open coop)
     even when chickens run fast or change direction. Uses linear motion prediction,
@@ -3720,6 +3988,11 @@ def assign_display_id(raw_id, cx=None, cy=None, box=None, crop=None):
         track_confirmed_raw_ids.discard(victim_raw_id)
         display_coasting_boxes.pop(recycled_disp_id, None)
 
+        # The recycled slot must start completely fresh. Without this purge the
+        # new bird inherits the departed bird's identity binding, cooldown,
+        # Gemini verdict, alert state, and behavioral history.
+        purge_display_id_data(recycled_disp_id)
+
         track_display_ids[raw_id] = recycled_disp_id
         track_missed_counts[raw_id] = 0
         track_confirmed_raw_ids.add(raw_id)
@@ -3729,6 +4002,8 @@ def assign_display_id(raw_id, cx=None, cy=None, box=None, crop=None):
             update_track_velocity(recycled_disp_id, cx, cy, curr_time)
         if app_info is not None:
             update_chicken_appearance_profile(recycled_disp_id, app_info)
+        track_first_seen[recycled_disp_id] = curr_time
+        track_stationary_duration[recycled_disp_id] = 0.0
         return recycled_disp_id
 
     # All slots (1..max_slots) actively seen in this exact frame; suppress extra phantom detections
@@ -5374,15 +5649,10 @@ def camera_loop():
                     "cy": cy,
                     "raw_id": raw_id
                 }
-                display_items.append({
-                    "display_id": display_id,
-                    "box": box,
-                    "conf": conf,
-                    "raw_id": raw_id,
-                    "cx": cx,
-                    "cy": cy,
-                    "is_coasting": False
-                })
+                display_items.append(make_display_item(
+                    display_id, box, conf, raw_id, cx, cy,
+                    crop=c_crop, is_coasting=False
+                ))
 
             # Anti-blink motion coasting: hold confirmed tracks for up to COAST_MAX_FRAMES missed frames
             flock_limit = MAX_TRACKED_CHICKENS
@@ -5438,15 +5708,11 @@ def camera_loop():
                                 c_info["box"] = new_box
                                 c_info["cx"] += shift_x
                                 c_info["cy"] += shift_y
-                                display_items.append({
-                                    "display_id": disp_id,
-                                    "box": c_info["box"],
-                                    "conf": c_info["conf"],
-                                    "raw_id": c_info["raw_id"],
-                                    "cx": c_info["cx"],
-                                    "cy": c_info["cy"],
-                                    "is_coasting": True
-                                })
+                                display_items.append(make_display_item(
+                                    disp_id, c_info["box"], c_info["conf"],
+                                    c_info["raw_id"], c_info["cx"], c_info["cy"],
+                                    crop=None, is_coasting=True
+                                ))
                             else:
                                 del display_coasting_boxes[disp_id]
                 elif len(seen_display_ids) >= flock_limit:
@@ -5512,6 +5778,8 @@ def camera_loop():
             cx = item["cx"]
             cy = item["cy"]
             is_coasting = item["is_coasting"]
+            # Own crop only. Never fall back to another bird's sampled crop.
+            item_crop = item.get("crop")
             is_isolated = isolated_flags[idx]
 
             x1, y1, x2, y2 = map(int, box)
@@ -5646,7 +5914,7 @@ def camera_loop():
             baseline = behavior_baseline_cache.get(display_id, behavior_history.get_baseline(display_id))
 
             # 2. Calibration vs 5-Component Weighted Anomaly Evaluation
-            if elapsed_obs < OBSERVATION_WINDOW:
+            if not evaluation_window_open(elapsed_obs, unhealthy_prob, is_sim=is_sim):
                 health_label = "Observing"
                 anomaly_score = 0
                 anomaly_tier = "Normal"
@@ -5765,8 +6033,13 @@ def camera_loop():
 
                 # Sustained observation gate: Gemini evaluates ONLY when abnormal behavior is sustained,
                 # never on immediate single-frame transients or newly appeared chickens still calibrating.
-                obs_threshold = 4.0 if is_sim else (10.0 if unhealthy_prob >= 0.70 else OBSERVATION_WINDOW)
-                stat_trigger_sec = 4.0 if is_sim else (10.0 if unhealthy_prob >= 0.70 else GEMINI_TRIGGER_STATIONARY_SEC)
+                high_risk = unhealthy_prob >= EARLY_HIGH_RISK_UNHEALTHY_PROB
+                obs_threshold = 4.0 if is_sim else (
+                    EARLY_HIGH_RISK_OBS_WINDOW if high_risk else OBSERVATION_WINDOW
+                )
+                stat_trigger_sec = 4.0 if is_sim else (
+                    EARLY_HIGH_RISK_OBS_WINDOW if high_risk else GEMINI_TRIGGER_STATIONARY_SEC
+                )
                 daytime_threshold = 12.0 if is_sim else DAYTIME_RECUMBENT_THRESHOLD_SEC
 
                 is_sustained_recumbency = (
@@ -5996,7 +6269,7 @@ def camera_loop():
                     monitoring_result = monitoring_service.observe(
                         display_id,
                         det_entry,
-                        crop=c_crop,
+                        crop=item_crop,
                         box=box,
                         timestamp=curr_time,
                     )
@@ -6085,6 +6358,10 @@ def camera_loop():
         # Record daily monitoring session video locally when a scan is active
         if _scan_state.get("active"):
             _session_recorder.enqueue(frame)
+
+        # Push identity-keyed persistent alert states to Firebase at most every
+        # few seconds. Runs on a background thread; never blocks the frame path.
+        sync_persistent_alerts_to_firebase()
 
         # Encode only the annotated frame. The clean preview is encoded by the
         # stream publisher at camera FPS, so detection no longer pays for two

@@ -34,7 +34,27 @@ data class DetectionItem(
     @SerializedName("motion") val motion: Double? = 0.0,
     @SerializedName("observed_sec") val observedSec: Double? = 0.0,
     @SerializedName("stationary_sec") val stationarySec: Double? = 0.0,
-    @SerializedName("bbox") val bbox: List<Int>? = emptyList()
+    @SerializedName("bbox") val bbox: List<Int>? = emptyList(),
+    @SerializedName("identity_id") val identityId: String? = null,
+    @SerializedName("identity_label") val identityLabel: String? = null,
+    @SerializedName("identity_confidence") val identityConfidence: Double? = 0.0,
+    @SerializedName("identity_reliable") val identityReliable: Boolean? = false,
+    @SerializedName("persistent_alert_state") val persistentAlertState: String? = null,
+    @SerializedName("persistent_alert_active") val persistentAlertActive: Boolean? = false
+)
+
+data class PersistentAlertItem(
+    @SerializedName("identity_id") val identityId: String? = null,
+    @SerializedName("identity_label") val identityLabel: String? = null,
+    @SerializedName("alert_state") val alertState: String? = "Monitor",
+    @SerializedName("severity") val severity: String? = "Medium",
+    @SerializedName("anomaly_tier") val anomalyTier: String? = "Monitor",
+    @SerializedName("reason") val reason: String? = "",
+    @SerializedName("data_sufficient") val dataSufficient: Boolean? = true,
+    @SerializedName("review_required") val reviewRequired: Boolean? = false,
+    @SerializedName("alert_since_epoch") val alertSinceEpoch: Double? = 0.0,
+    @SerializedName("last_seen_epoch") val lastSeenEpoch: Double? = 0.0,
+    @SerializedName("timestamp") val timestamp: String? = ""
 )
 
 data class AiStatusResponse(

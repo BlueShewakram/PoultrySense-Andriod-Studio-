@@ -427,14 +427,32 @@ class MonitoringService:
 
     def get_status(self) -> dict:
         active = self.alerts.active_alerts()
+        now = float(self.now_fn())
+        review_after = float(os.environ.get("POULTRYSENSE_ALERT_REVIEW_SEC", str(24 * 3600)))
+        for item in active:
+            last_seen = float(item.get("last_seen", 0.0) or 0.0)
+            item["review_required"] = bool(
+                not item.get("data_sufficient", True)
+                and last_seen > 0.0
+                and (now - last_seen) >= review_after
+            )
+        identities = self.get_identities()
+        for item in identities:
+            item["baseline_insufficient"] = not bool(item.get("baseline_trusted", False))
+            baseline = self.baselines.get(item.get("identity_id")) or {}
+            item["baseline_days_used"] = int(baseline.get("clean_days", 0))
         return {
             "active_scan": copy.deepcopy(self._current_scan),
-            "identities": self.get_identities(),
+            "identities": identities,
             "active_alerts": active,
             "alert_counts": {
                 state: sum(1 for item in active if item.get("state") == state)
                 for state in ("Monitor", "Needs Attention", "Critical Alert")
             },
+            "review_required_count": sum(1 for item in active if item.get("review_required")),
+            "baseline_insufficient_count": sum(
+                1 for item in identities if item.get("baseline_insufficient")
+            ),
             "daily_record_count": len(self._daily_data.get("records", {})),
             "baseline_count": len(self.baselines.all()),
         }

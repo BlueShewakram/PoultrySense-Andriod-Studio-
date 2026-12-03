@@ -376,6 +376,7 @@ class MainActivity : AppCompatActivity() {
 
     private var aiAlertsListener: ValueEventListener? = null
     private var latestVerdictListener: ValueEventListener? = null
+    private var persistentAlertsListener: ValueEventListener? = null
     private val notifiedVerdicts = mutableSetOf<String>()
 
     private fun setupFirebaseAiAlertsListener() {
@@ -535,6 +536,43 @@ class MainActivity : AppCompatActivity() {
         }
         latestVerdictListener = latestListener
         latestRef.addValueEventListener(latestListener)
+
+        // 3. Persistent per-identity monitoring. These records are keyed by a
+        // stable identity, so a recycled display slot cannot re-alert. Only
+        // long-missing ("needs review") records notify here; live acute alerts
+        // still come from active_alerts/diagnostic_verdicts, which avoids
+        // duplicate notifications for the same event.
+        val persistentRef = realtimeDb.getReference("persistent_alerts")
+        val persistentListener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                for (child in snapshot.children) {
+                    val item = child.value as? Map<*, *> ?: continue
+                    val reviewRequired = item["review_required"] as? Boolean ?: false
+                    if (!reviewRequired) continue
+
+                    val identityId = item["identity_id"]?.toString()
+                        ?: child.key?.takeIf { it.isNotBlank() }
+                        ?: continue
+                    val state = item["alert_state"]?.toString().orEmpty()
+                    val since = (item["alert_since_epoch"] as? Number)?.toLong() ?: 0L
+                    val dedupeKey = "persistent_${identityId}_${state}_$since"
+                    if (notifiedVerdicts.contains(dedupeKey)) continue
+                    notifiedVerdicts.add(dedupeKey)
+
+                    val label = item["identity_label"]?.toString()?.takeIf { it.isNotBlank() }
+                        ?: identityId
+                    NotificationHelper.sendFlockNotification(
+                        this@MainActivity,
+                        "⚠️ Needs review: $label",
+                        "Not observed for over 24 hours. Alert state preserved; please inspect the coop."
+                    )
+                }
+            }
+
+            override fun onCancelled(error: DatabaseError) {}
+        }
+        persistentAlertsListener = persistentListener
+        persistentRef.addValueEventListener(persistentListener)
     }
 
     fun addAlert(alert: FarmAlert) {
@@ -605,6 +643,9 @@ class MainActivity : AppCompatActivity() {
         }
         latestVerdictListener?.let {
             realtimeDb.getReference("diagnostic_verdicts").child("latest").removeEventListener(it)
+        }
+        persistentAlertsListener?.let {
+            realtimeDb.getReference("persistent_alerts").removeEventListener(it)
         }
     }
 }

@@ -34,7 +34,9 @@ class AlertsFragment : Fragment() {
     private lateinit var alertsAdapter: AlertGroupAdapter
 
     private var liveAlertListener: ValueEventListener? = null
+    private var persistentAlertListener: ValueEventListener? = null
     private val liveAlerts = mutableListOf<FarmAlert>()
+    private val persistentAlerts = mutableListOf<FarmAlert>()
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -51,9 +53,15 @@ class AlertsFragment : Fragment() {
             val cid = alertToResolve.chickenId
             if (!cid.isNullOrBlank()) {
                 try {
-                    FirebaseConfig.database().getReference("active_alerts")
-                        .child("chicken_$cid")
-                        .removeValue()
+                    if (alertToResolve.id.startsWith("persistent-")) {
+                        FirebaseConfig.database().getReference("persistent_alerts")
+                            .child(cid)
+                            .removeValue()
+                    } else {
+                        FirebaseConfig.database().getReference("active_alerts")
+                            .child("chicken_$cid")
+                            .removeValue()
+                    }
                 } catch (_: Exception) {}
             }
         }
@@ -71,7 +79,7 @@ class AlertsFragment : Fragment() {
 
         binding.btnClearAlerts.setOnClickListener {
             val ctx = context ?: return@setOnClickListener
-            if (liveAlerts.isEmpty()) {
+            if (liveAlerts.isEmpty() && persistentAlerts.isEmpty()) {
                 android.widget.Toast.makeText(ctx, "No live alerts to clear", android.widget.Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
@@ -82,7 +90,9 @@ class AlertsFragment : Fragment() {
                 .setPositiveButton("Clear All") { _, _ ->
                     try {
                         FirebaseConfig.database().getReference("active_alerts").removeValue()
+                        FirebaseConfig.database().getReference("persistent_alerts").removeValue()
                         liveAlerts.clear()
+                        persistentAlerts.clear()
                         render()
                         android.widget.Toast.makeText(ctx, "Live alerts cleared", android.widget.Toast.LENGTH_SHORT).show()
                     } catch (_: Exception) {}
@@ -91,6 +101,7 @@ class AlertsFragment : Fragment() {
         }
 
         attachLiveAlertsListener()
+        attachPersistentAlertsListener()
         refreshAndRender()
     }
 
@@ -189,6 +200,71 @@ class AlertsFragment : Fragment() {
         } catch (_: Exception) { }
     }
 
+    private fun attachPersistentAlertsListener() {
+        try {
+            val ref = FirebaseConfig.database().getReference("persistent_alerts")
+            val listener = object : ValueEventListener {
+                override fun onDataChange(snapshot: DataSnapshot) {
+                    val parsed = mutableListOf<FarmAlert>()
+                    for (child in snapshot.children) {
+                        val item = child.value as? Map<*, *> ?: continue
+                        val identityId = item["identity_id"]?.toString()
+                            ?: child.key?.takeIf { it.isNotBlank() }
+                            ?: continue
+                        val state = item["alert_state"]?.toString()
+                            ?: item["state"]?.toString().orEmpty()
+                        val severityText = item["severity"]?.toString().orEmpty()
+                        val tier = item["anomaly_tier"]?.toString().orEmpty()
+                        val label = item["identity_label"]?.toString().orEmpty()
+                            .ifBlank { identityId }
+                        val reason = item["reason"]?.toString().orEmpty()
+                        val dataSufficient = item["data_sufficient"] as? Boolean ?: true
+                        val reviewRequired = item["review_required"] as? Boolean ?: false
+                        val timestamp = item["timestamp"]?.toString().orEmpty()
+
+                        val severity = when {
+                            severityText.equals("Critical", ignoreCase = true) -> AlertSeverity.CRITICAL
+                            severityText.equals("High", ignoreCase = true) ||
+                                severityText.equals("Medium", ignoreCase = true) -> AlertSeverity.WARNING
+                            else -> AlertSeverity.INFO
+                        }
+                        val description = buildString {
+                            append(reason.ifBlank { "Persistent monitoring: $state" })
+                            if (!dataSufficient) {
+                                append("\nNo recent observation — state preserved, not marked healthy.")
+                            }
+                            if (reviewRequired) {
+                                append("\nNeeds review: bird has not been observed for over 24 hours.")
+                            }
+                        }
+                        parsed.add(
+                            FarmAlert(
+                                id = "persistent-$identityId",
+                                severity = severity,
+                                title = "$label • ${TierLabels.forTier(tier.ifBlank { state })}",
+                                description = description,
+                                timeAgo = if (reviewRequired) "Needs review" else "Persistent",
+                                timestamp = timestamp,
+                                read = false,
+                                isResolved = false,
+                                chickenId = identityId,
+                                isHistorical = false,
+                                scanId = null
+                            )
+                        )
+                    }
+                    persistentAlerts.clear()
+                    persistentAlerts.addAll(parsed)
+                    if (_binding != null) render()
+                }
+
+                override fun onCancelled(error: DatabaseError) { /* ignore */ }
+            }
+            ref.addValueEventListener(listener)
+            persistentAlertListener = listener
+        } catch (_: Exception) { }
+    }
+
     private fun refreshAndRender() {
         render()
         viewLifecycleOwner.lifecycleScope.launch {
@@ -204,14 +280,15 @@ class AlertsFragment : Fragment() {
             .toMutableList()
 
         // Prepend a live AI alerts group when the vision engine has flagged birds.
-        if (liveAlerts.isNotEmpty()) {
+        val allLiveAlerts = liveAlerts + persistentAlerts
+        if (allLiveAlerts.isNotEmpty()) {
             val liveGroup = AlertGroup(
                 id = "live-ai-alerts",
                 title = "Live AI Alerts",
-                subtitle = "Flagged by the vision engine (not yet in a completed scan)",
-                countLabel = "${liveAlerts.size} flagged",
+                subtitle = "Flagged by the vision engine and persistent per-bird monitoring",
+                countLabel = "${allLiveAlerts.size} flagged",
                 stats = null,
-                alerts = liveAlerts.toList(),
+                alerts = allLiveAlerts,
                 emptyMessage = "No live alerts.",
                 accentColor = Color.parseColor("#E53935"),
                 isScan = false
@@ -221,7 +298,7 @@ class AlertsFragment : Fragment() {
 
         binding.tvAlertSummary.text = when {
             scanGroups.isEmpty() -> "No flagged birds in completed scans"
-            scanGroups.size == 1 && liveAlerts.isEmpty() -> "1 scan with flagged birds"
+            scanGroups.size == 1 && allLiveAlerts.isEmpty() -> "1 scan with flagged birds"
             else -> "${scanGroups.size} alert group(s)"
         }
 
@@ -325,6 +402,10 @@ class AlertsFragment : Fragment() {
             try { FirebaseConfig.database().getReference("active_alerts").removeEventListener(it) } catch (_: Exception) { }
         }
         liveAlertListener = null
+        persistentAlertListener?.let {
+            try { FirebaseConfig.database().getReference("persistent_alerts").removeEventListener(it) } catch (_: Exception) { }
+        }
+        persistentAlertListener = null
         _binding = null
     }
 }
