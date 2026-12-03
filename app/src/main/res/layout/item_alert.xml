@@ -54,7 +54,7 @@
                     android:textColor="@color/white"
                     android:textSize="9sp" />
 
-                <!-- Physical Chicken Color Tag Badge -->
+                <!-- Neutral chicken identity badge (no physical color tag coding) -->
                 <LinearLayout
                     android:id="@+id/layoutChickenTag"
                     android:layout_width="wrap_content"
@@ -68,22 +68,15 @@
                     android:visibility="gone"
                     tools:visibility="visible">
 
-                    <View
-                        android:id="@+id/viewChickenTagDot"
-                        android:layout_width="8dp"
-                        android:layout_height="8dp"
-                        android:background="@drawable/bg_tag_dot" />
-
                     <TextView
                         android:id="@+id/tvChickenTagText"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginStart="5dp"
                         android:fontFamily="sans-serif-black"
                         android:letterSpacing="0.02"
-                        android:text="TAG"
+                        android:text="CHICKEN #"
                         android:textAllCaps="true"
-                        android:textColor="#BE123C"
+                        android:textColor="#334155"
                         android:textSize="9.5sp" />
                 </LinearLayout>
 

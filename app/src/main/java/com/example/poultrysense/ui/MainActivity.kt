@@ -20,7 +20,6 @@ import com.example.poultrysense.databinding.ActivityMainBinding
 
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
-import com.example.poultrysense.data.ChickenTagHelper
 import com.example.poultrysense.data.CheckupSessionManager
 import com.example.poultrysense.data.NotificationHelper
 import com.example.poultrysense.data.models.TierLabels
@@ -438,9 +437,8 @@ class MainActivity : AppCompatActivity() {
                         else -> AlertSeverity.INFO
                     }
 
-                    val tagInfo = ChickenTagHelper.getTagInfo(cid)
                     val verdictPrefix = if (isGemini) "✓ Gemini" else "AI"
-                    val title = "Chicken #$cid [${tagInfo.colorName} Tag] • ${TierLabels.forTier(tier)}"
+                    val title = "Chicken #$cid • ${TierLabels.forTier(tier)}"
                     val desc = if (summary.isNotBlank()) summary else "Abnormal posture / mobility ($score% anomaly score)"
                     val timestamp = verdict["timestamp"]?.toString().takeIf { !it.isNullOrBlank() }
                         ?: java.text.SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(java.util.Date())
@@ -454,10 +452,7 @@ class MainActivity : AppCompatActivity() {
                         timestamp = timestamp,
                         read = false,
                         isResolved = false,
-                        chickenId = cid.toString(),
-                        tagColorName = tagInfo.colorName,
-                        tagColorHex = tagInfo.colorHex,
-                        tagNumber = tagInfo.tagNumber
+                        chickenId = cid.toString()
                     )
 
                     addAlert(alert)
@@ -522,11 +517,10 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                val tagInfo = ChickenTagHelper.getTagInfo(cid)
                 val verdictKey = "${cid}_${tier}_${summary.hashCode()}"
                 if (!notifiedVerdicts.contains(verdictKey)) {
                     notifiedVerdicts.add(verdictKey)
-                    val title = "⚠️ Gemini Verdict: Chicken #$cid [${tagInfo.colorName} Tag] - ${TierLabels.forTier(tier)}"
+                    val title = "⚠️ Gemini Verdict: Chicken #$cid - ${TierLabels.forTier(tier)}"
                     val desc = summary.ifBlank { "Anomaly detected during diagnostic monitoring" }
                     NotificationHelper.sendFlockNotification(this@MainActivity, title, desc, cid)
                 }

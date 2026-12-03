@@ -65,6 +65,7 @@ class HistoryAdapter(
                 val tvDayVerdict = row.findViewById<TextView>(R.id.tvDayVerdict)
                 val tvDayMeta = row.findViewById<TextView>(R.id.tvDayMeta)
                 val tvDayBaseline = row.findViewById<TextView>(R.id.tvDayBaseline)
+                val tvDayFlagged = row.findViewById<TextView>(R.id.tvDayFlagged)
                 val tvDayVideoLink = row.findViewById<TextView>(R.id.tvDayVideoLink)
 
                 val verdict = day.effectiveDayVerdict
@@ -104,6 +105,42 @@ class HistoryAdapter(
                     if (b.verdictReason.isNotBlank()) "$baseLine\nVerdict: ${b.verdictReason}" else baseLine
                 } else {
                     "Baseline: Health Index ${day.healthIndex} (${day.healthyCount}/${day.totalFlock} normal)"
+                }
+
+                val flagged = day.safeChickenDetails
+                    .filter { detail ->
+                        val tier = detail.anomalyTier.orEmpty()
+                        (tier.isNotBlank() &&
+                            !tier.equals("Normal", ignoreCase = true) &&
+                            !tier.equals("Healthy", ignoreCase = true)) ||
+                            detail.anomalyScore >= 40
+                    }
+                    .sortedByDescending { it.anomalyScore }
+
+                if (flagged.isEmpty()) {
+                    tvDayFlagged.visibility = View.GONE
+                } else {
+                    tvDayFlagged.visibility = View.VISIBLE
+                    tvDayFlagged.text = buildString {
+                        append("Flagged in this scan:")
+                        flagged.forEach { detail ->
+                            val tier = detail.anomalyTier?.takeIf { it.isNotBlank() } ?: "Needs Attention"
+                            append("\n• Chicken #${detail.chickenId} — $tier")
+                            if (detail.anomalyScore > 0) {
+                                append(" • ${detail.anomalyScore}/100")
+                            }
+                            val behavior = detail.behavior
+                                ?.replaceFirstChar { it.uppercase() }
+                                ?.takeIf { it.isNotBlank() }
+                            if (behavior != null) {
+                                append(" • $behavior")
+                            }
+                            val summary = detail.geminiSummary?.trim().orEmpty()
+                            if (summary.isNotBlank()) {
+                                append("\n   $summary")
+                            }
+                        }
+                    }
                 }
 
                 val rawVidUrl = day.videoUrl.ifBlank {

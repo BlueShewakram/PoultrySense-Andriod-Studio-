@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:layout_marginTop="8dp"
@@ -59,6 +60,21 @@
         android:text="Baseline: Walk 35% • Peck 25% • Rest 25% • Stand 15%"
         android:textColor="#1E293B"
         android:textSize="12sp" />
+
+    <TextView
+        android:id="@+id/tvDayFlagged"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:background="@drawable/bg_critical_badge"
+        android:fontFamily="sans-serif-medium"
+        android:lineSpacingExtra="2dp"
+        android:paddingHorizontal="10dp"
+        android:paddingVertical="8dp"
+        android:textColor="#7F1D1D"
+        android:textSize="12sp"
+        android:visibility="gone"
+        tools:text="Flagged in this scan:\n• Chicken #3 — Suspicious • 68/100" />
 
     <TextView
         android:id="@+id/tvDayVideoLink"

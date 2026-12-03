@@ -1571,35 +1571,6 @@ class AnomalyDetectionEngine:
         }
 
 
-# 8 Bright Poultry Tag Colors matching Android ChickenTagHelper
-POULTRY_TAG_PALETTE = [
-    {"name": "Red", "hex": "#FF1744", "emoji": "🔴"},
-    {"name": "Blue", "hex": "#0091EA", "emoji": "🔵"},
-    {"name": "Yellow", "hex": "#FFD600", "emoji": "🟡"},
-    {"name": "Green", "hex": "#00E676", "emoji": "🟢"},
-    {"name": "Orange", "hex": "#FF6D00", "emoji": "🟠"},
-    {"name": "Purple", "hex": "#AA00FF", "emoji": "🟣"},
-    {"name": "Pink", "hex": "#FF4081", "emoji": "🌸"},
-    {"name": "Cyan", "hex": "#00E5FF", "emoji": "🔷"},
-]
-
-def get_poultry_tag_info(track_id):
-    try:
-        num = int(track_id)
-    except Exception:
-        num = 1
-    idx = (abs(num - 1)) % len(POULTRY_TAG_PALETTE)
-    tag = POULTRY_TAG_PALETTE[idx]
-    return {
-        "tag_number": num,
-        "tag_color": tag["name"],
-        "tag_color_hex": tag["hex"],
-        "tag_emoji": tag["emoji"],
-        "tag_label": f"{tag['emoji']} {tag['name']} Tag #{num}",
-        "physical_description": f"Bright {tag['name']} Leg Band #{num}"
-    }
-
-
 GEMINI_SYSTEM_INSTRUCTION = (
     "You are PoultrySense AI's expert poultry veterinary and ethology diagnostic engine.\n"
     "Your objective is to evaluate multimodal chicken observations consisting of:\n"
@@ -1993,8 +1964,6 @@ class GeminiVerdictEngine:
             else:  # Critical / High Concern
                 calibrated_score = max(85, score)  # High Concern tier (80-100)
 
-            tag_info = get_poultry_tag_info(track_id)
-
             # Store the verdict in memory
             self.verdicts[track_id] = {
                 "tier": v_tier,
@@ -2017,11 +1986,7 @@ class GeminiVerdictEngine:
 
             alert_obj = {
                 "chicken_id": track_id,
-                "tag_number": tag_info["tag_number"],
-                "tag_color": tag_info["tag_color"],
-                "tag_color_hex": tag_info["tag_color_hex"],
-                "tag_label": tag_info["tag_label"],
-                "status": f"{v_label} • {tag_info['tag_label']}",
+                "status": f"{v_label} • Chicken #{track_id}",
                 "severity": verdict_severity,
                 "reason": verdict_reason,
                 "farmer_action": verdict_farmer_action,
@@ -6292,14 +6257,9 @@ def camera_loop():
             cid = det["track_id"]
             if det.get("critical_immobility") and cid not in _critical_immobile_alerted:
                 _critical_immobile_alerted.add(cid)
-                tag_info = get_poultry_tag_info(cid)
                 crit_payload = {
                     "chicken_id": cid,
-                    "tag_number": tag_info["tag_number"],
-                    "tag_color": tag_info["tag_color"],
-                    "tag_color_hex": tag_info["tag_color_hex"],
-                    "tag_label": tag_info["tag_label"],
-                    "status": f"CRITICAL IMMOBILE • {tag_info['tag_label']}",
+                    "status": f"CRITICAL IMMOBILE • Chicken #{cid}",
                     "severity": "Critical",
                     "tier": "High Concern",
                     "anomaly_tier": "High Concern",
@@ -6314,7 +6274,7 @@ def camera_loop():
                 threading.Thread(target=sync_verdict_to_firebase, args=(crit_payload,), daemon=True).start()
                 threading.Thread(
                     target=_dispatch_sms,
-                    args=(f"[PoultrySense CRITICAL ALERT]\nChicken #{cid} ({tag_info['tag_label']}) appears immobile / unable to walk!\n{crit_payload['reason']}", False),
+                    args=(f"[PoultrySense CRITICAL ALERT]\nChicken #{cid} appears immobile / unable to walk!\n{crit_payload['reason']}", False),
                     daemon=True
                 ).start()
                 print(f"[CRITICAL IMMOBILE] Immediate alert dispatched for Chicken #{cid}!")
@@ -6323,14 +6283,9 @@ def camera_loop():
             # and is verified or sustained, preventing transient first-frame alerts.
             if det.get("anomaly_tier") in ["Suspicious", "High Concern"] and det.get("observed_sec", 0.0) >= OBSERVATION_WINDOW:
                 cid = det["track_id"]
-                tag_info = get_poultry_tag_info(cid)
                 live_alert_payload = {
                     "chicken_id": cid,
-                    "tag_number": tag_info["tag_number"],
-                    "tag_color": tag_info["tag_color"],
-                    "tag_color_hex": tag_info["tag_color_hex"],
-                    "tag_label": tag_info["tag_label"],
-                    "status": f"{det['anomaly_tier']} • {tag_info['tag_label']}",
+                    "status": f"{det['anomaly_tier']} • Chicken #{cid}",
                     "severity": det.get("severity", "Medium"),
                     "tier": det["anomaly_tier"],
                     "anomaly_tier": det["anomaly_tier"],

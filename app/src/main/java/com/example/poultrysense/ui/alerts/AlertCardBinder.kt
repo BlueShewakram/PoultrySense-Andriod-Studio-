@@ -7,7 +7,6 @@ import android.util.Base64
 import android.view.View
 import androidx.core.content.ContextCompat
 import com.example.poultrysense.R
-import com.example.poultrysense.data.ChickenTagHelper
 import com.example.poultrysense.data.models.AlertSeverity
 import com.example.poultrysense.data.models.FarmAlert
 import com.example.poultrysense.databinding.ItemAlertBinding
@@ -59,12 +58,13 @@ object AlertCardBinder {
                 layoutAlertLocation.visibility = View.GONE
             }
 
-            // Chicken identity badge (clean neutral tag, no color coding)
-            val tagInfo = ChickenTagHelper.resolveTag(alert.chickenId, alert.title, alert.description)
-            if (tagInfo != null) {
+            // Chicken identity badge (neutral; no physical color tag coding).
+            val chickenIdText = alert.chickenId?.filter { it.isDigit() }?.takeIf { it.isNotEmpty() }
+                ?: Regex("""Chicken\s*#(\d+)""", RegexOption.IGNORE_CASE)
+                    .find(alert.title)?.groupValues?.getOrNull(1)
+            if (chickenIdText != null) {
                 layoutChickenTag.visibility = View.VISIBLE
-                tvChickenTagText.text = "Chicken #${tagInfo.tagNumber}"
-                viewChickenTagDot.visibility = View.GONE
+                tvChickenTagText.text = "Chicken #$chickenIdText"
 
                 val density = context.resources.displayMetrics.density
                 val chipBg = GradientDrawable().apply {

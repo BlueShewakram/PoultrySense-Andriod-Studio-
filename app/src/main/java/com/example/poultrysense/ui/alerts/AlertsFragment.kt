@@ -10,7 +10,6 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.example.poultrysense.R
 import com.example.poultrysense.data.CheckupSessionManager
-import com.example.poultrysense.data.ChickenTagHelper
 import com.example.poultrysense.data.FirebaseConfig
 import com.example.poultrysense.data.models.AlertSeverity
 import com.example.poultrysense.data.models.FarmAlert
@@ -135,7 +134,6 @@ class AlertsFragment : Fragment() {
                         val behavior = verdict["behavior"]?.toString().orEmpty()
                         val timestamp = verdict["timestamp"]?.toString().orEmpty()
                         val snapshotB64 = verdict["snapshot_b64"]?.toString()?.takeIf { it.isNotBlank() }
-                        val tag = ChickenTagHelper.getTagInfo(cid)
                         val isHealthyText = summary.contains("no signs of illness", ignoreCase = true) ||
                             summary.contains("rather than pathological", ignoreCase = true) ||
                             summary.contains("normal physiological", ignoreCase = true) ||
@@ -179,9 +177,6 @@ class AlertsFragment : Fragment() {
                                 isResolved = false,
                                 chickenId = cid.toString(),
                                 location = null,
-                                tagColorName = tag.colorName,
-                                tagColorHex = tag.colorHex,
-                                tagNumber = tag.tagNumber,
                                 isHistorical = false,
                                 scanId = null,
                                 snapshotB64 = snapshotB64
@@ -356,7 +351,6 @@ class AlertsFragment : Fragment() {
         session: ScanSession,
         detail: com.example.poultrysense.data.models.ChickenSessionDetail
     ): FarmAlert {
-        val tag = ChickenTagHelper.getTagInfo(detail.chickenId)
         val tier = detail.anomalyTier?.ifBlank { "Needs Attention" } ?: "Needs Attention"
         val isNormal = tier.equals("Normal", ignoreCase = true) || tier.equals("Healthy", ignoreCase = true)
         val critical = !isNormal && (
@@ -388,9 +382,6 @@ class AlertsFragment : Fragment() {
             isResolved = true,
             chickenId = detail.chickenId.toString(),
             location = session.barnDisplayName,
-            tagColorName = tag.colorName,
-            tagColorHex = tag.colorHex,
-            tagNumber = tag.tagNumber,
             isHistorical = true,
             scanId = session.id
         )

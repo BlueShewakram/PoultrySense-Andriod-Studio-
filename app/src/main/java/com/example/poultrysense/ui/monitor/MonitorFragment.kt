@@ -59,7 +59,6 @@ import com.example.poultrysense.data.AiServerScanner
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
-import com.example.poultrysense.data.ChickenTagHelper
 import com.example.poultrysense.data.models.AlertSeverity
 import com.example.poultrysense.data.models.ChickenSessionDetail
 import com.example.poultrysense.data.models.FarmAlert
@@ -815,9 +814,8 @@ class MonitorFragment : Fragment() {
                                                 val key = "mascot_${det.trackId}_${summary.hashCode()}"
                                                 if (!notifiedMascotAlerts.contains(key)) {
                                                     notifiedMascotAlerts.add(key)
-                                                    val tagInfo = ChickenTagHelper.getTagInfo(det.trackId ?: 0)
                                                     showCuteMascotAlert(
-                                                        title = "Chicken #${det.trackId} [${tagInfo.colorName} Tag] Flagged",
+                                                        title = "Chicken #${det.trackId} Flagged",
                                                         message = summary
                                                     )
                                                 }
@@ -858,7 +856,7 @@ class MonitorFragment : Fragment() {
                                         updateSubjectRow(2, detections[1], binding.tvSubject2Title, binding.tvSubject2Sub, binding.tvSubject2Status, binding.tvSubject2Num)
                                     }
 
-                                    // Forward active chicken alerts to MainActivity with bright physical color tag
+                                    // Forward active chicken alerts to MainActivity.
                                     status.alerts?.forEach { alertItem ->
                                         val cId = alertItem.chickenId ?: 0
                                         val isNormal = alertItem.status.equals("Healthy", ignoreCase = true) ||
@@ -867,22 +865,32 @@ class MonitorFragment : Fragment() {
                                             alertItem.anomalyTier.equals("Normal", ignoreCase = true) ||
                                             alertItem.severity.equals("Low", ignoreCase = true)
                                         if (cId > 0 && !isNormal) {
-                                            val tag = ChickenTagHelper.getTagInfo(cId)
                                             val isCrit = alertItem.severity.equals("critical", ignoreCase = true) ||
                                                 alertItem.anomalyTier.equals("High Concern", ignoreCase = true) ||
                                                 (alertItem.anomalyScore ?: 0) >= 80
+                                            val statusText = alertItem.status?.takeIf { it.isNotBlank() } ?: "Needs Attention"
+                                            val titleText = if (statusText.contains("Chicken #", ignoreCase = true)) {
+                                                statusText
+                                            } else {
+                                                "$statusText • Chicken #$cId"
+                                            }
+                                            val reasonText = alertItem.reason?.takeIf { it.isNotEmpty() }
+                                                ?: alertItem.behavior?.takeIf { it.isNotEmpty() }
+                                                ?: "Abnormal behavior detected"
+                                            val descriptionText = if (alertItem.recommendation.isNullOrBlank()) {
+                                                reasonText
+                                            } else {
+                                                "$reasonText. ${alertItem.recommendation}"
+                                            }
                                             val alert = FarmAlert(
                                                 id = "alert-ai-c$cId",
                                                 severity = if (isCrit) AlertSeverity.CRITICAL else AlertSeverity.WARNING,
-                                                title = "${alertItem.status ?: "Needs Attention"} • ${tag.displayLabel}",
-                                                description = "Chicken physically tagged with ${tag.physicalDescription}: ${alertItem.reason?.takeIf { it.isNotEmpty() } ?: alertItem.behavior ?: "Abnormal behavior detected"}. ${alertItem.recommendation ?: ""}".trim(),
+                                                title = titleText,
+                                                description = descriptionText,
                                                 timeAgo = "Live Feed",
                                                 timestamp = alertItem.timestamp?.takeIf { it.isNotEmpty() } ?: "Live Stream",
                                                 chickenId = cId.toString(),
-                                                location = FarmZoneManager.getActiveZone(currentCtx).fullDisplayName,
-                                                tagColorName = tag.colorName,
-                                                tagColorHex = tag.colorHex,
-                                                tagNumber = tag.tagNumber
+                                                location = FarmZoneManager.getActiveZone(currentCtx).fullDisplayName
                                             )
                                             (activity as? MainActivity)?.addAlert(alert)
                                         }
@@ -1020,8 +1028,8 @@ class MonitorFragment : Fragment() {
         tvStatus: android.widget.TextView,
         tvNum: android.widget.TextView
     ) {
+        val ctx = context ?: return
         val trackId = detection.trackId ?: index
-        val tagInfo = ChickenTagHelper.getTagInfo(trackId)
         val conf = ((detection.confidence ?: 0.0) * 100).toInt()
         val detail = detection.healthDetail?.takeIf { it.isNotEmpty() } ?: "Normal Locomotion"
         val tier = detection.anomalyTier ?: "Normal"
@@ -1029,16 +1037,16 @@ class MonitorFragment : Fragment() {
         val geminiVerified = detection.geminiVerified ?: false
 
         val verdictSource = if (geminiVerified) "✓ Gemini" else "Local"
-        tvTitle.text = "Chicken #$trackId [${tagInfo.colorName} Tag] ($verdictSource • ${TierLabels.forTier(tier)})"
+        tvTitle.text = "Chicken #$trackId ($verdictSource • ${TierLabels.forTier(tier)})"
         tvNum.text = "#$trackId"
 
-        // Set the circular badge to the chicken's bright physical tag color
+        // Neutral identity badge; no physical color tag coding.
         val numDrawable = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(Color.parseColor(tagInfo.colorHex))
+            setColor(ContextCompat.getColor(ctx, R.color.primary))
         }
         tvNum.background = numDrawable
-        tvNum.setTextColor(Color.parseColor(tagInfo.textColorHex))
+        tvNum.setTextColor(ContextCompat.getColor(ctx, R.color.white))
 
         val behaviorLower = detection.behavior?.lowercase(Locale.getDefault()).orEmpty()
         val isWalking = behaviorLower == "walk" || ((detection.motion ?: 0.0) >= 2.0 && (detection.stationarySec ?: 0.0) < 3.0)
@@ -1058,8 +1066,6 @@ class MonitorFragment : Fragment() {
             }
             tvSub.text = "ByteTrack Conf $conf% • $behaviorDisplay • $detail"
         }
-
-        val ctx = context ?: return
 
         when {
             hasGeminiAlert -> {
