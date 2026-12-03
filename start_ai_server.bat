@@ -1,4 +1,4 @@
-    @echo off
+@echo off
 TITLE PoultrySense AI Vision Server
 COLOR 0A
 
@@ -27,15 +27,13 @@ if not exist ".\venv\Scripts\python.exe" (
     exit /b 1
 )
 
-REM Hardware Optimization for Intel Core i5-12450H (8C/12T) & Intel UHD Graphics (OpenVINO)
+REM Keep the environment generic: poultrysense_ai/.env chooses the inference
+REM backend (DirectML on AMD, OpenVINO on Intel) and the tuning values. Do not
+REM force a backend here, otherwise a correct .env is silently overridden.
 set ULTRALYTICS_SKIP_REQUIREMENTS_CHECKS=1
 set YOLO_AUTOINSTALL=False
 set FLASK_SKIP_DOTENV=1
-set POULTRYSENSE_BACKEND=openvino
-set POULTRYSENSE_REID_DEVICE=cpu
-set DETECTION_MAX_RATE_HZ=5.0
-set OMP_NUM_THREADS=4
-set MKL_NUM_THREADS=4
+set PYTHONUNBUFFERED=1
 
 REM 3. Launch AI Server
 echo [2/3] Detecting Local LAN IP and Publishing to Cloud Registry...

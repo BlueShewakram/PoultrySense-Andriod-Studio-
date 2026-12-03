@@ -16,6 +16,7 @@ import com.bumptech.glide.Glide
 import com.example.poultrysense.R
 import com.example.poultrysense.data.AiServerClient
 import com.example.poultrysense.data.AiServerScanner
+import com.example.poultrysense.data.AlertScope
 import com.example.poultrysense.data.AppSettingsPreferences
 import com.example.poultrysense.data.CheckupSessionManager
 import com.example.poultrysense.data.FarmZoneManager
@@ -131,6 +132,7 @@ class ProfileFragment : Fragment() {
     private var isEsp32Online = false
     private var isAiServerPaused = false
     private var isSyncingPowerSwitch = false
+    private var isServerStartPending = false
     private var sensorStatusListener: ValueEventListener? = null
     private var aiServerPowerListener: ValueEventListener? = null
     private var aiServerIpListener: ValueEventListener? = null
@@ -184,7 +186,7 @@ class ProfileFragment : Fragment() {
                 val value = snapshot.getValue(String::class.java) ?: "on"
                 val isServerOn = value.equals("on", ignoreCase = true)
                 isAiServerPaused = !isServerOn
-                if (!isSyncingPowerSwitch) {
+                if (!isSyncingPowerSwitch && !isServerStartPending) {
                     val statusLabel = when {
                         !isAiHubOnline -> "AI server offline"
                         isServerOn -> "AI server running"
@@ -379,16 +381,18 @@ class ProfileFragment : Fragment() {
                 isVisionOnline = visionOnline
                 isAiServerPaused = isPaused
                 binding.tvAiServerSubtext.text = ServerPreferences.getDisplayLabel(ctx)
-                if (hubOnline) {
-                    setSwitchWithoutTriggeringListener(
-                        !isPaused,
-                        if (!isPaused) "AI server running" else "AI server paused"
-                    )
-                } else {
-                    setSwitchWithoutTriggeringListener(
-                        false,
-                        "AI server offline • ${ServerPreferences.getDisplayLabel(ctx)}"
-                    )
+                if (!isServerStartPending) {
+                    if (hubOnline) {
+                        setSwitchWithoutTriggeringListener(
+                            !isPaused,
+                            if (!isPaused) "AI server running" else "AI server paused"
+                        )
+                    } else {
+                        setSwitchWithoutTriggeringListener(
+                            false,
+                            "AI server offline • ${ServerPreferences.getDisplayLabel(ctx)}"
+                        )
+                    }
                 }
                 updateHardwareReadiness()
             }
@@ -616,7 +620,12 @@ class ProfileFragment : Fragment() {
     private fun executeServerPowerToggle(turnOn: Boolean) {
         val ctx = context ?: return
         val state = if (turnOn) "on" else "off"
-        binding.tvAiServerPowerStatus.text = if (turnOn) "Starting AI server on PC..." else "Turning off AI server..."
+
+        // While a start is in flight, do not let the Firebase / status listeners
+        // flip the switch back off before the PC has had time to launch.
+        isServerStartPending = turnOn
+        binding.tvAiServerPowerStatus.text =
+            if (turnOn) "Starting AI server on PC..." else "Turning off AI server..."
 
         lifecycleScope.launch(Dispatchers.IO) {
             var directCallSucceeded = false
@@ -630,7 +639,20 @@ class ProfileFragment : Fragment() {
                 }
             }
 
-            // 1. Immediate direct call if already reachable (LAN or Remote)
+            // 1. Publish the intent to Firebase FIRST. The always-on PC watcher
+            //    listens to this flag and launches start_ai_server.bat even when
+            //    the AI server itself is not reachable yet.
+            try {
+                FirebaseConfig.database()
+                    .getReference("system_control")
+                    .child("ai_server")
+                    .setValue(state)
+                    .await()
+            } catch (_: Exception) { }
+
+            // 2. Immediate direct call if the server is already reachable (LAN
+            //    or Remote). This resumes a paused server without waiting for
+            //    the watcher poll interval.
             try {
                 val endpoint = if (turnOn) "resume" else "pause"
                 val request = AiServerClient.newRequest(ctx, "/server/$endpoint")
@@ -641,22 +663,16 @@ class ProfileFragment : Fragment() {
                 response.close()
             } catch (_: Exception) { }
 
-            // 2. Sync toggle state to Firebase so PC watcher launches start_ai_server.bat
-            try {
-                val db = FirebaseConfig.database()
-                db.getReference("system_control").child("ai_server").setValue(state).await()
-            } catch (_: Exception) { }
-
-            // 3. If turning on and PC server was not already running, wait for PC watcher to launch start_ai_server.bat
+            // 3. Turning on: wait for the PC watcher to launch the server and
+            //    for the HTTP endpoint to become reachable. Model loading can
+            //    take a while, so allow up to 60 seconds.
             if (turnOn && !directCallSucceeded) {
                 withContext(Dispatchers.Main) {
                     if (_binding != null) {
-                        binding.tvAiServerPowerStatus.text = "Starting start_ai_server.bat on PC..."
+                        binding.tvAiServerPowerStatus.text = "Waiting for PC to start AI server..."
                     }
                 }
-
-                // Poll for up to 18 seconds waiting for PC to launch and listen
-                for (attempt in 1..18) {
+                for (attempt in 1..60) {
                     delay(1000)
                     try {
                         val pingReq = AiServerClient.newRequest(ctx, "/status")
@@ -673,20 +689,25 @@ class ProfileFragment : Fragment() {
 
             withContext(Dispatchers.Main) {
                 if (_binding == null) return@withContext
+                isServerStartPending = false
                 isAiServerPaused = !turnOn
+
+                val switchOn = !turnOn || directCallSucceeded
                 val finalStatus = when {
                     turnOn && directCallSucceeded -> "AI server running"
-                    turnOn -> "Signal sent • PC starting AI server"
+                    turnOn -> "AI server offline • start the PC watcher"
                     else -> "AI server turned off"
                 }
-                setSwitchWithoutTriggeringListener(turnOn, finalStatus)
+                setSwitchWithoutTriggeringListener(switchOn, finalStatus)
                 updateHardwareReadiness()
                 checkAiHubLiveStatus()
-                Toast.makeText(
-                    ctx,
-                    if (turnOn) "AI Server turned ON" else "AI Server turned OFF",
-                    Toast.LENGTH_SHORT
-                ).show()
+
+                val message = when {
+                    !turnOn -> "AI Server turned OFF"
+                    directCallSucceeded -> "AI Server turned ON"
+                    else -> "Could not reach the AI server. Make sure the PC watcher is running."
+                }
+                Toast.makeText(ctx, message, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -758,6 +779,8 @@ class ProfileFragment : Fragment() {
                 // Completely clear device-local account data (user profile, custom barns, scan sessions, avatar)
                 // so the next account cannot inherit any state.
                 UserPreferences.clearAllUserData(it)
+                // No account owns the live stream after sign-out.
+                AlertScope.publishOwnerUid(null)
             }
             authRepository.signOut()
             Toast.makeText(context, "Signed out of PoultrySense", Toast.LENGTH_SHORT).show()

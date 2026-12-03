@@ -40,6 +40,10 @@ object UserPreferences {
      * local avatar file, farm barns/zones, and scan history.
      */
     fun clearAllUserData(context: Context) {
+        // Remove any alert notifications that belong to the previous account.
+        try {
+            NotificationHelper.cancelAll(context)
+        } catch (_: Exception) {}
         clearUser(context)
         try {
             java.io.File(context.filesDir, "profile_avatar.jpg").delete()

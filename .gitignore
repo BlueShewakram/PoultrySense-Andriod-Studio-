@@ -60,6 +60,9 @@ poultrysense_ai/training/
 # Temp dirs left behind by test runs
 poultrysense_ai/tmp*/
 
+# PC watcher runtime log
+poultrysense_watcher.log
+
 # OS
 .DS_Store
 Thumbs.db

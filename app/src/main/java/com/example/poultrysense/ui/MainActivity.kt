@@ -9,6 +9,7 @@ import androidx.navigation.NavController
 import androidx.navigation.NavOptions
 import androidx.navigation.fragment.NavHostFragment
 import com.example.poultrysense.R
+import com.example.poultrysense.data.AlertScope
 import com.example.poultrysense.data.FarmZoneManager
 import com.example.poultrysense.data.FirebaseConfig
 import com.example.poultrysense.data.SensorTelemetry
@@ -26,6 +27,7 @@ import com.example.poultrysense.data.models.TierLabels
 import com.example.poultrysense.data.repository.AuthRepository
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
+import com.google.firebase.database.DatabaseReference
 import com.google.firebase.database.ValueEventListener
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -69,6 +71,9 @@ class MainActivity : AppCompatActivity() {
 
         setupAnimatedBottomNavigation()
         setupFirebaseClimateAlertsListener()
+        // Publish this session's owner UID so the edge AI server writes live
+        // alerts into this account's partition only.
+        AlertScope.publishOwnerUid()
         setupFirebaseAiAlertsListener()
 
         // Notification Bell Click -> Navigate to Alerts tab with spring pop
@@ -376,11 +381,17 @@ class MainActivity : AppCompatActivity() {
     private var aiAlertsListener: ValueEventListener? = null
     private var latestVerdictListener: ValueEventListener? = null
     private var persistentAlertsListener: ValueEventListener? = null
+    private var aiAlertsRef: DatabaseReference? = null
+    private var latestVerdictRef: DatabaseReference? = null
+    private var persistentAlertsRef: DatabaseReference? = null
     private val notifiedVerdicts = mutableSetOf<String>()
 
     private fun setupFirebaseAiAlertsListener() {
+        // Never fall back to the shared legacy nodes: a missing session must
+        // show no live alerts rather than another account's alerts.
+        val alertRoot = AlertScope.ref("active_alerts") ?: return
         // 1. Live Active Alerts Sync from Edge AI Server
-        val alertsRef = realtimeDb.getReference("active_alerts")
+        val alertsRef = alertRoot
         val alertListener = object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
                 val currentChickenAlertIds = mutableSetOf<String>()
@@ -469,10 +480,11 @@ class MainActivity : AppCompatActivity() {
             override fun onCancelled(error: DatabaseError) {}
         }
         aiAlertsListener = alertListener
+        aiAlertsRef = alertsRef
         alertsRef.addValueEventListener(alertListener)
 
         // 2. Real-time Gemini Verdict Notification Trigger
-        val latestRef = realtimeDb.getReference("diagnostic_verdicts").child("latest")
+        val latestRef = AlertScope.ref("diagnostic_verdicts")?.child("latest") ?: return
         val latestListener = object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
                 if (!snapshot.exists()) return
@@ -529,6 +541,7 @@ class MainActivity : AppCompatActivity() {
             override fun onCancelled(error: DatabaseError) {}
         }
         latestVerdictListener = latestListener
+        latestVerdictRef = latestRef
         latestRef.addValueEventListener(latestListener)
 
         // 3. Persistent per-identity monitoring. These records are keyed by a
@@ -536,7 +549,7 @@ class MainActivity : AppCompatActivity() {
         // long-missing ("needs review") records notify here; live acute alerts
         // still come from active_alerts/diagnostic_verdicts, which avoids
         // duplicate notifications for the same event.
-        val persistentRef = realtimeDb.getReference("persistent_alerts")
+        val persistentRef = AlertScope.ref("persistent_alerts") ?: return
         val persistentListener = object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
                 for (child in snapshot.children) {
@@ -566,6 +579,7 @@ class MainActivity : AppCompatActivity() {
             override fun onCancelled(error: DatabaseError) {}
         }
         persistentAlertsListener = persistentListener
+        persistentAlertsRef = persistentRef
         persistentRef.addValueEventListener(persistentListener)
     }
 
@@ -633,13 +647,13 @@ class MainActivity : AppCompatActivity() {
             realtimeDb.getReference("sensor_data").child("live").removeEventListener(it)
         }
         aiAlertsListener?.let {
-            realtimeDb.getReference("active_alerts").removeEventListener(it)
+            aiAlertsRef?.removeEventListener(it)
         }
         latestVerdictListener?.let {
-            realtimeDb.getReference("diagnostic_verdicts").child("latest").removeEventListener(it)
+            latestVerdictRef?.removeEventListener(it)
         }
         persistentAlertsListener?.let {
-            realtimeDb.getReference("persistent_alerts").removeEventListener(it)
+            persistentAlertsRef?.removeEventListener(it)
         }
     }
 }

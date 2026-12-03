@@ -9,12 +9,22 @@
       ".write": true
     },
     "active_alerts": {
-      ".read": true,
-      ".write": true
+      ".write": true,
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid"
+      }
+    },
+    "persistent_alerts": {
+      ".write": true,
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid"
+      }
     },
     "diagnostic_verdicts": {
-      ".read": true,
-      ".write": true
+      ".write": true,
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid"
+      }
     },
     "alerts": {
       ".read": true,

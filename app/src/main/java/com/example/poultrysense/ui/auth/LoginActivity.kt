@@ -13,6 +13,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.widget.doOnTextChanged
 import androidx.lifecycle.lifecycleScope
 import com.example.poultrysense.R
+import com.example.poultrysense.data.AlertScope
 import com.example.poultrysense.data.CheckupSessionManager
 import com.example.poultrysense.data.FarmZoneManager
 import com.example.poultrysense.data.UserPreferences
@@ -189,11 +190,16 @@ class LoginActivity : AppCompatActivity() {
             setLoading(false)
 
             result.onSuccess { user ->
-                // If a different account was previously stored locally, purge old remnants
+                // If a different account (or an untagged legacy session) was
+                // previously stored locally, purge every old remnant first.
                 val previousCachedUid = UserPreferences.getCachedUser(this@LoginActivity)?.uid
-                if (previousCachedUid != null && previousCachedUid != user.uid) {
+                if (previousCachedUid != user.uid) {
                     UserPreferences.clearAllUserData(this@LoginActivity)
                 }
+
+                // Route live AI alerts to this account before the main screen
+                // subscribes to them.
+                AlertScope.publishOwnerUid(user.uid)
 
                 // Restore the profile from Firebase Realtime Database. The repository
                 // re-creates the cloud document if it is missing and hydrates the

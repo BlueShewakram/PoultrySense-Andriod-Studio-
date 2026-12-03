@@ -9,8 +9,9 @@ import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.example.poultrysense.R
+import com.example.poultrysense.data.AlertScope
 import com.example.poultrysense.data.CheckupSessionManager
-import com.example.poultrysense.data.FirebaseConfig
+import com.example.poultrysense.data.ChickenTagHelper
 import com.example.poultrysense.data.models.AlertSeverity
 import com.example.poultrysense.data.models.FarmAlert
 import com.example.poultrysense.data.models.ScanSession
@@ -18,6 +19,7 @@ import com.example.poultrysense.data.models.TierLabels
 import com.example.poultrysense.databinding.FragmentAlertsBinding
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
+import com.google.firebase.database.DatabaseReference
 import com.google.firebase.database.ValueEventListener
 import kotlinx.coroutines.launch
 
@@ -34,6 +36,8 @@ class AlertsFragment : Fragment() {
 
     private var liveAlertListener: ValueEventListener? = null
     private var persistentAlertListener: ValueEventListener? = null
+    private var liveAlertRef: DatabaseReference? = null
+    private var persistentAlertRef: DatabaseReference? = null
     private val liveAlerts = mutableListOf<FarmAlert>()
     private val persistentAlerts = mutableListOf<FarmAlert>()
 
@@ -53,13 +57,13 @@ class AlertsFragment : Fragment() {
             if (!cid.isNullOrBlank()) {
                 try {
                     if (alertToResolve.id.startsWith("persistent-")) {
-                        FirebaseConfig.database().getReference("persistent_alerts")
-                            .child(cid)
-                            .removeValue()
+                        AlertScope.ref("persistent_alerts")
+                            ?.child(cid)
+                            ?.removeValue()
                     } else {
-                        FirebaseConfig.database().getReference("active_alerts")
-                            .child("chicken_$cid")
-                            .removeValue()
+                        AlertScope.ref("active_alerts")
+                            ?.child("chicken_$cid")
+                            ?.removeValue()
                     }
                 } catch (_: Exception) {}
             }
@@ -88,8 +92,11 @@ class AlertsFragment : Fragment() {
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Clear All") { _, _ ->
                     try {
-                        FirebaseConfig.database().getReference("active_alerts").removeValue()
-                        FirebaseConfig.database().getReference("persistent_alerts").removeValue()
+                        AlertScope.ref("active_alerts")?.removeValue()
+                        AlertScope.ref("persistent_alerts")?.removeValue()
+                        // Drop the last notification pointer too, so a stale
+                        // verdict cannot re-notify after the list is cleared.
+                        AlertScope.ref("diagnostic_verdicts")?.child("latest")?.removeValue()
                         liveAlerts.clear()
                         persistentAlerts.clear()
                         render()
@@ -111,7 +118,7 @@ class AlertsFragment : Fragment() {
 
     private fun attachLiveAlertsListener() {
         try {
-            val ref = FirebaseConfig.database().getReference("active_alerts")
+            val ref = AlertScope.ref("active_alerts") ?: return
             val listener = object : ValueEventListener {
                 override fun onDataChange(snapshot: DataSnapshot) {
                     val parsed = mutableListOf<FarmAlert>()
@@ -134,6 +141,7 @@ class AlertsFragment : Fragment() {
                         val behavior = verdict["behavior"]?.toString().orEmpty()
                         val timestamp = verdict["timestamp"]?.toString().orEmpty()
                         val snapshotB64 = verdict["snapshot_b64"]?.toString()?.takeIf { it.isNotBlank() }
+                        val tag = ChickenTagHelper.getTagInfo(cid)
                         val isHealthyText = summary.contains("no signs of illness", ignoreCase = true) ||
                             summary.contains("rather than pathological", ignoreCase = true) ||
                             summary.contains("normal physiological", ignoreCase = true) ||
@@ -177,6 +185,9 @@ class AlertsFragment : Fragment() {
                                 isResolved = false,
                                 chickenId = cid.toString(),
                                 location = null,
+                                tagColorName = tag.colorName,
+                                tagColorHex = tag.colorHex,
+                                tagNumber = tag.tagNumber,
                                 isHistorical = false,
                                 scanId = null,
                                 snapshotB64 = snapshotB64
@@ -192,12 +203,13 @@ class AlertsFragment : Fragment() {
             }
             ref.addValueEventListener(listener)
             liveAlertListener = listener
+            liveAlertRef = ref
         } catch (_: Exception) { }
     }
 
     private fun attachPersistentAlertsListener() {
         try {
-            val ref = FirebaseConfig.database().getReference("persistent_alerts")
+            val ref = AlertScope.ref("persistent_alerts") ?: return
             val listener = object : ValueEventListener {
                 override fun onDataChange(snapshot: DataSnapshot) {
                     val parsed = mutableListOf<FarmAlert>()
@@ -257,6 +269,7 @@ class AlertsFragment : Fragment() {
             }
             ref.addValueEventListener(listener)
             persistentAlertListener = listener
+            persistentAlertRef = ref
         } catch (_: Exception) { }
     }
 
@@ -351,6 +364,7 @@ class AlertsFragment : Fragment() {
         session: ScanSession,
         detail: com.example.poultrysense.data.models.ChickenSessionDetail
     ): FarmAlert {
+        val tag = ChickenTagHelper.getTagInfo(detail.chickenId)
         val tier = detail.anomalyTier?.ifBlank { "Needs Attention" } ?: "Needs Attention"
         val isNormal = tier.equals("Normal", ignoreCase = true) || tier.equals("Healthy", ignoreCase = true)
         val critical = !isNormal && (
@@ -382,6 +396,9 @@ class AlertsFragment : Fragment() {
             isResolved = true,
             chickenId = detail.chickenId.toString(),
             location = session.barnDisplayName,
+            tagColorName = tag.colorName,
+            tagColorHex = tag.colorHex,
+            tagNumber = tag.tagNumber,
             isHistorical = true,
             scanId = session.id
         )
@@ -390,13 +407,15 @@ class AlertsFragment : Fragment() {
     override fun onDestroyView() {
         super.onDestroyView()
         liveAlertListener?.let {
-            try { FirebaseConfig.database().getReference("active_alerts").removeEventListener(it) } catch (_: Exception) { }
+            try { liveAlertRef?.removeEventListener(it) } catch (_: Exception) { }
         }
         liveAlertListener = null
+        liveAlertRef = null
         persistentAlertListener?.let {
-            try { FirebaseConfig.database().getReference("persistent_alerts").removeEventListener(it) } catch (_: Exception) { }
+            try { persistentAlertRef?.removeEventListener(it) } catch (_: Exception) { }
         }
         persistentAlertListener = null
+        persistentAlertRef = null
         _binding = null
     }
 }

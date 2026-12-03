@@ -12,6 +12,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.widget.doOnTextChanged
 import androidx.lifecycle.lifecycleScope
 import com.example.poultrysense.R
+import com.example.poultrysense.data.AlertScope
 import com.example.poultrysense.data.FarmZoneManager
 import com.example.poultrysense.data.UserPreferences
 import com.example.poultrysense.data.repository.AuthRepository
@@ -224,6 +225,7 @@ class SignUpActivity : AppCompatActivity() {
                 // Wipe any old account remnants on this phone
                 UserPreferences.clearAllUserData(this@SignUpActivity)
                 UserPreferences.saveUser(this@SignUpActivity, user)
+                AlertScope.publishOwnerUid(user.uid)
 
                 // Persist the new profile document immediately so it can be restored
                 // on any other device (or after an uninstall/reinstall).

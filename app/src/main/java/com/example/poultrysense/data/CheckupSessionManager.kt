@@ -16,6 +16,7 @@ import kotlin.coroutines.resumeWithException
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.ValueEventListener
+import com.google.firebase.auth.FirebaseAuth
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -67,6 +68,19 @@ object CheckupSessionManager {
 
     private fun getPrefs(context: Context): SharedPreferences {
         return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    /**
+     * Account that owns local history and cloud history writes. Only the live
+     * Firebase session counts: a cached profile is display data and must never
+     * decide whose history is shown or written.
+     */
+    private fun activeUid(): String? {
+        return try {
+            FirebaseAuth.getInstance().currentUser?.uid?.takeIf { it.isNotBlank() }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private val scanHttpClient = AiServerClient.sharedClient
@@ -440,7 +454,7 @@ object CheckupSessionManager {
         val effectiveZoneName = zoneName.ifBlank { activeZone.zoneName }
 
         val prefs = getPrefs(context)
-        val currentUid = UserPreferences.getCachedUser(context)?.uid.orEmpty()
+        val currentUid = activeUid().orEmpty()
         val counter = prefs.getInt(KEY_SESSION_COUNTER, 0) + 1
         val editor = prefs.edit().putInt(KEY_SESSION_COUNTER, counter)
         if (currentUid.isNotEmpty()) {
@@ -511,28 +525,31 @@ object CheckupSessionManager {
         prefs.edit().putString(KEY_SESSION_HISTORY, json).apply()
 
         // Sync to the signed-in farmer's cloud history so it can be restored on
-        // another device. Unauthenticated installs fall back to the legacy farm node.
+        // another device. Signed-out installs keep the session locally only.
         try {
-            val uid = UserPreferences.getCachedUser(context)?.uid
-            val db = FirebaseConfig.database()
-            val historyRef = if (uid.isNullOrBlank()) {
-                db.getReference("farms").child("scan_history")
-            } else {
-                db.getReference("users").child(uid).child("scan_history")
+            val uid = activeUid()
+            if (!uid.isNullOrBlank()) {
+                FirebaseConfig.database()
+                    .getReference("users")
+                    .child(uid)
+                    .child("scan_history")
+                    .child("session-$counter")
+                    .setValue(newSession)
             }
-            historyRef.child("session-$counter").setValue(newSession)
         } catch (_: Exception) {}
 
         return newSession
     }
 
     fun getCompletedSessions(context: Context): List<ScanSession> {
-        val currentUid = UserPreferences.getCachedUser(context)?.uid.orEmpty()
+        val currentUid = activeUid().orEmpty()
         val prefs = getPrefs(context)
         val savedUid = prefs.getString(KEY_LAST_UID, null)
 
-        // If user changed or logged out, do not return previous user's sessions
-        if (savedUid != null && currentUid.isNotEmpty() && savedUid != currentUid) {
+        // Fail closed: history is only ever shown for the account that wrote
+        // it. A missing saved UID (fresh install/upgrade) is not proof that the
+        // cached rows belong to the signed-in account, so purge them.
+        if (currentUid.isEmpty() || savedUid != currentUid) {
             prefs.edit()
                 .remove(KEY_SESSION_HISTORY)
                 .remove(KEY_SESSION_COUNTER)
@@ -574,14 +591,14 @@ object CheckupSessionManager {
             .apply()
 
         try {
-            val uid = UserPreferences.getCachedUser(context)?.uid
-            val db = FirebaseConfig.database()
-            val historyRef = if (uid.isNullOrBlank()) {
-                db.getReference("farms").child("scan_history")
-            } else {
-                db.getReference("users").child(uid).child("scan_history")
+            val uid = activeUid()
+            if (!uid.isNullOrBlank()) {
+                FirebaseConfig.database()
+                    .getReference("users")
+                    .child(uid)
+                    .child("scan_history")
+                    .removeValue()
             }
-            historyRef.removeValue()
         } catch (_: Exception) {}
     }
 
@@ -592,7 +609,13 @@ object CheckupSessionManager {
     fun clearSessionData(context: Context) {
         if (isSessionActive(context)) {
             try {
-                stopSession(context)
+                // Stop the edge server without recording a session. This runs
+                // during logout/account switch, when the next account's UID may
+                // already be active, so recording here could leak the previous
+                // account's run into the new account's history.
+                val barnName = getPrefs(context).getString(KEY_ACTIVE_BARN_NAME, "").orEmpty()
+                val payload = JSONObject().put("barn_name", barnName).toString()
+                notifyScanEvent(context, "/scan/stop", payload)
             } catch (_: Exception) {}
         }
         val prefs = getPrefs(context)
@@ -639,20 +662,19 @@ object CheckupSessionManager {
      * History show the same completed scans after a reinstall or on another device.
      */
     suspend fun refreshFromCloud(context: Context): List<ScanSession> {
-        val uid = UserPreferences.getCachedUser(context)?.uid
+        val uid = activeUid()
         if (uid.isNullOrBlank()) return getCompletedSessions(context)
 
         val prefs = getPrefs(context)
         val savedUid = prefs.getString(KEY_LAST_UID, null)
-        if (savedUid != null && savedUid != uid) {
-            // User switched or fresh login; wipe stale local sessions from previous user
+        if (savedUid != uid) {
+            // Account switched, or local rows predate per-account tagging.
+            // Never merge another account's cached sessions into this one.
             prefs.edit()
                 .remove(KEY_SESSION_HISTORY)
                 .remove(KEY_SESSION_COUNTER)
                 .putString(KEY_LAST_UID, uid)
                 .apply()
-        } else if (savedUid == null) {
-            prefs.edit().putString(KEY_LAST_UID, uid).apply()
         }
 
         val snapshot = try {
@@ -859,16 +881,16 @@ object CheckupSessionManager {
             .apply()
 
         try {
-            val uid = UserPreferences.getCachedUser(context)?.uid
-            val db = FirebaseConfig.database()
-            val historyRef = if (uid.isNullOrBlank()) {
-                db.getReference("farms").child("scan_history")
-            } else {
-                db.getReference("users").child(uid).child("scan_history")
-            }
-            for (s in updated) {
-                if (s.effectiveBatchId == batchId && s.id.isNotBlank()) {
-                    historyRef.child(s.id).updateChildren(mapOf("batchCompleted" to true, "isBatchCompleted" to true))
+            val uid = activeUid()
+            if (!uid.isNullOrBlank()) {
+                val historyRef = FirebaseConfig.database()
+                    .getReference("users")
+                    .child(uid)
+                    .child("scan_history")
+                for (s in updated) {
+                    if (s.effectiveBatchId == batchId && s.id.isNotBlank()) {
+                        historyRef.child(s.id).updateChildren(mapOf("batchCompleted" to true, "isBatchCompleted" to true))
+                    }
                 }
             }
         } catch (_: Exception) {}

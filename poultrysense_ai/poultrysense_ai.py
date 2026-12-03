@@ -199,6 +199,115 @@ FIREBASE_DATABASE_URL = os.environ.get(
     "https://poultrysense-app-default-rtdb.asia-southeast1.firebasedatabase.app"
 ).rstrip("/")
 
+# Live alerts are partitioned per farmer account. The signed-in Android app
+# publishes its Firebase UID to /system_control/alert_owner_uid; the edge server
+# (which uses unauthenticated REST) reads that value and writes only into that
+# account's partition. POULTRYSENSE_OWNER_UID pins an owner explicitly and is
+# useful for headless deployments; when neither is present the legacy global
+# nodes are used, but signed-in app builds never read those nodes.
+ALERT_OWNER_ENV_UID = os.environ.get("POULTRYSENSE_OWNER_UID", "").strip()
+ALERT_OWNER_REFRESH_SEC = max(
+    1.0, float(os.environ.get("POULTRYSENSE_OWNER_REFRESH_SEC", "5"))
+)
+_firebase_alert_owner_uid = ALERT_OWNER_ENV_UID
+_alert_owner_last_fetch = 0.0
+_alert_owner_lock = threading.Lock()
+
+
+def _clean_owner_uid(value):
+    """Reject values that are not valid Firebase path segments."""
+    if not isinstance(value, str):
+        return ""
+    value = value.strip()
+    if not value:
+        return ""
+    if any(ch in value for ch in ".$#[]/"):
+        return ""
+    return value
+
+
+def set_firebase_alert_owner(uid):
+    global _firebase_alert_owner_uid, _alert_owner_last_fetch
+    clean = _clean_owner_uid(uid)
+    with _alert_owner_lock:
+        _firebase_alert_owner_uid = clean
+        _alert_owner_last_fetch = time.time()
+    return clean
+
+
+def get_firebase_alert_owner(force=False):
+    """Return the account UID that owns live alerts ('' = legacy global)."""
+    global _firebase_alert_owner_uid, _alert_owner_last_fetch
+    if ALERT_OWNER_ENV_UID:
+        return ALERT_OWNER_ENV_UID
+
+    with _alert_owner_lock:
+        cached = _firebase_alert_owner_uid
+        last_fetch = _alert_owner_last_fetch
+
+    if not force and (time.time() - last_fetch) < ALERT_OWNER_REFRESH_SEC:
+        return cached
+    if requests is None:
+        return cached
+
+    fetched = None
+    try:
+        resp = requests.get(
+            f"{FIREBASE_DATABASE_URL}/system_control/alert_owner_uid.json",
+            timeout=2,
+        )
+        if resp.status_code == 200:
+            value = resp.json()
+            fetched = _clean_owner_uid(value if isinstance(value, str) else "")
+    except Exception:
+        # Keep the last known owner when Firebase is temporarily unreachable.
+        fetched = None
+
+    with _alert_owner_lock:
+        if fetched is not None:
+            _firebase_alert_owner_uid = fetched
+        _alert_owner_last_fetch = time.time()
+        return _firebase_alert_owner_uid
+
+
+def scoped_alert_url(node, suffix=".json"):
+    """URL for an alert root, scoped to the active account when known."""
+    owner = get_firebase_alert_owner()
+    if owner:
+        return f"{FIREBASE_DATABASE_URL}/{node}/{owner}{suffix}"
+    return f"{FIREBASE_DATABASE_URL}/{node}{suffix}"
+
+
+def scoped_alert_child_url(node, child, suffix=".json"):
+    """URL for one alert child under the active account partition."""
+    return f"{scoped_alert_url(node, '')}/{child}{suffix}"
+
+
+_runtime_alert_owner = None
+_runtime_alert_owner_lock = threading.Lock()
+
+
+def sync_runtime_alert_owner(force=False):
+    """Apply an account switch before publishing any monitoring state.
+
+    When the owner changes, the previous account's in-memory bird identities,
+    baselines and Gemini verdicts must be discarded; otherwise the next account
+    would inherit live monitoring data that belongs to someone else.
+    """
+    global _runtime_alert_owner
+    owner = get_firebase_alert_owner(force=force)
+    with _runtime_alert_owner_lock:
+        previous = _runtime_alert_owner
+        _runtime_alert_owner = owner
+    if previous is not None and previous != owner:
+        print("[Firebase] Alert owner changed — resetting live monitoring state.")
+        try:
+            reset_all_tracking_state()
+        except Exception as exc:
+            print(f"[Firebase] Notice resetting monitoring state: {exc}")
+    return owner
+
+
 # Optional remote access / security configuration
 POULTRYSENSE_API_TOKEN = os.environ.get("POULTRYSENSE_API_TOKEN", "").strip()
 POULTRYSENSE_REMOTE_URL = os.environ.get("POULTRYSENSE_REMOTE_URL", "").strip().rstrip("/")
@@ -619,6 +728,10 @@ def get_observed_seconds(display_id, curr_time):
 
 def scan_start(batch_id="", day_number=1, duration_hours=4, prev_baseline=None):
     """Begin a scan window. Clears the previous tally, bird evidence, starts local video recording, and resets active_alerts in DB."""
+    # A new scan must belong to the currently signed-in account. If the app
+    # switched accounts, drop the previous account's live monitoring state
+    # before recording anything.
+    sync_runtime_alert_owner(force=True)
     eff_batch = str(batch_id or f"batch_{int(time.time())}").strip()
     eff_day = int(day_number or 1)
     eff_hours = int(duration_hours or 4)
@@ -669,12 +782,12 @@ def scan_start(batch_id="", day_number=1, duration_hours=4, prev_baseline=None):
     # Reset active_alerts in Firebase Realtime Database for the new scan session
     if requests is not None:
         try:
-            requests.delete(f"{FIREBASE_DATABASE_URL}/active_alerts.json", timeout=3)
-            requests.delete(f"{FIREBASE_DATABASE_URL}/persistent_alerts.json", timeout=3)
+            requests.delete(scoped_alert_url("active_alerts"), timeout=3)
+            requests.delete(scoped_alert_url("persistent_alerts"), timeout=3)
             with _persistent_alert_sync_lock:
                 _persistent_alert_synced_ids.clear()
                 _persistent_alert_payload_cache.clear()
-            print("[Firebase] ✓ Cleared active_alerts and persistent_alerts nodes for fresh scan.")
+            print("[Firebase] ✓ Cleared this account's active_alerts and persistent_alerts nodes for fresh scan.")
         except Exception as e:
             print(f"[Firebase] Notice clearing alert nodes: {e}")
 
@@ -986,7 +1099,7 @@ def sync_verdict_to_firebase(verdict_obj):
     try:
         # 1. Update active alerts node for live alerts view:
         # If Gemini confirms the chicken is Normal/Healthy, REMOVE it from active_alerts!
-        url_alert = f"{FIREBASE_DATABASE_URL}/active_alerts/chicken_{cid}.json"
+        url_alert = scoped_alert_child_url("active_alerts", f"chicken_{cid}")
         if is_normal:
             requests.delete(url_alert, timeout=5)
             print(f"[Firebase] Chicken #{cid} verified Healthy/Normal by Gemini — cleared from active_alerts.")
@@ -994,11 +1107,11 @@ def sync_verdict_to_firebase(verdict_obj):
             requests.put(url_alert, json=payload, timeout=5)
 
         # 2. Update diagnostic verdicts node (keep the full record for clinical history)
-        url_diag = f"{FIREBASE_DATABASE_URL}/diagnostic_verdicts/chicken_{cid}.json"
+        url_diag = scoped_alert_child_url("diagnostic_verdicts", f"chicken_{cid}")
         requests.put(url_diag, json=payload, timeout=5)
 
         # 3. Update latest verdict reference
-        url_latest = f"{FIREBASE_DATABASE_URL}/diagnostic_verdicts/latest.json"
+        url_latest = scoped_alert_child_url("diagnostic_verdicts", "latest")
         requests.put(url_latest, json=payload, timeout=5)
         is_gemini = payload.get("gemini_evaluated", False) or "Gemini:" in str(payload.get("gemini_summary", ""))
         source_label = "Gemini Cloud Verdict" if is_gemini else "Local Edge Tracker"
@@ -1025,6 +1138,7 @@ def sync_live_alert_debounced(cid, payload):
 
 _persistent_alert_synced_ids = set()
 _persistent_alert_payload_cache = {}
+_persistent_alert_owner = ""
 _persistent_alert_sync_lock = threading.Lock()
 _last_persistent_alert_sync = 0.0
 
@@ -1084,6 +1198,20 @@ def _sync_persistent_alerts_now():
     req = requests
     if service is None or req is None:
         return
+    owner = get_firebase_alert_owner()
+    base_url = f"{FIREBASE_DATABASE_URL}/persistent_alerts"
+    if owner:
+        base_url = f"{base_url}/{owner}"
+
+    global _persistent_alert_owner
+    with _persistent_alert_sync_lock:
+        if owner != _persistent_alert_owner:
+            # Account switched: every cached row must be written into the new
+            # partition instead of being skipped as "already synced".
+            _persistent_alert_owner = owner
+            _persistent_alert_synced_ids.clear()
+            _persistent_alert_payload_cache.clear()
+
     try:
         active = service.get_alerts()
         labels = {
@@ -1112,7 +1240,7 @@ def _sync_persistent_alerts_now():
         with _persistent_alert_sync_lock:
             if _persistent_alert_payload_cache.get(identity_id) == cache_key:
                 continue
-        url = f"{FIREBASE_DATABASE_URL}/persistent_alerts/{identity_id}.json"
+        url = f"{base_url}/{identity_id}.json"
         try:
             req.put(url, json=payload, timeout=3)
             with _persistent_alert_sync_lock:
@@ -1123,7 +1251,7 @@ def _sync_persistent_alerts_now():
     with _persistent_alert_sync_lock:
         recovered = _persistent_alert_synced_ids - active_ids
     for identity_id in recovered:
-        url = f"{FIREBASE_DATABASE_URL}/persistent_alerts/{identity_id}.json"
+        url = f"{base_url}/{identity_id}.json"
         try:
             req.delete(url, timeout=3)
         except Exception:
@@ -3503,7 +3631,7 @@ def purge_display_id_data(disp_id):
     if requests is not None:
         def _async_delete_alert(did):
             try:
-                requests.delete(f"{FIREBASE_DATABASE_URL}/active_alerts/chicken_{did}.json", timeout=2)
+                requests.delete(scoped_alert_child_url("active_alerts", f"chicken_{did}"), timeout=2)
             except Exception:
                 pass
         threading.Thread(target=_async_delete_alert, args=(disp_id,), daemon=True).start()
@@ -3511,6 +3639,7 @@ def purge_display_id_data(disp_id):
 
 def reset_all_tracking_state():
     """Wipes all tracking state, histories, baselines, Gemini verdicts, and active alerts."""
+    global _persistent_alert_owner
     track_display_ids.clear()
     track_missed_counts.clear()
     track_histories.clear()
@@ -3552,10 +3681,19 @@ def reset_all_tracking_state():
     if requests is not None:
         def _async_clear_alerts():
             try:
-                requests.delete(f"{FIREBASE_DATABASE_URL}/active_alerts.json", timeout=2)
+                requests.delete(scoped_alert_url("active_alerts"), timeout=2)
+                requests.delete(scoped_alert_url("persistent_alerts"), timeout=2)
+                requests.delete(
+                    scoped_alert_child_url("diagnostic_verdicts", "latest"),
+                    timeout=2,
+                )
             except Exception:
                 pass
         threading.Thread(target=_async_clear_alerts, daemon=True).start()
+    with _persistent_alert_sync_lock:
+        _persistent_alert_synced_ids.clear()
+        _persistent_alert_payload_cache.clear()
+        _persistent_alert_owner = ""
 
 
 # --- Visual Biometric Appearance Profiler (Plumage Color, Wings, Size & Feather Pattern) ---
@@ -6522,6 +6660,16 @@ def main():
     print("   POULTRYSENSE AI - CHICKEN HEALTH & BEHAVIOR MONITORING SERVER   ")
     print("=" * 65)
 
+    # Resolve the live-alert owner before the camera loop can publish alerts.
+    try:
+        initial_owner = sync_runtime_alert_owner(force=True)
+        if initial_owner:
+            print(f"[Firebase] Live alert owner: {initial_owner}")
+        else:
+            print("[Firebase] No alert owner published yet; using legacy global nodes.")
+    except Exception:
+        pass
+
     # 1. Start AI Camera loop
     cam_thread = threading.Thread(target=camera_loop, daemon=True)
     cam_thread.start()
@@ -6559,6 +6707,24 @@ def main():
                 if now_ts - last_ip_push > 30.0:
                     publish_cloud_server_ip("paused" if server_paused.is_set() else "online")
                     last_ip_push = now_ts
+
+                # Keep the active alert owner in sync with the signed-in app.
+                # Account switches take effect within one poll interval.
+                try:
+                    owner_resp = _r.get(
+                        f"{FIREBASE_DATABASE_URL}/system_control/alert_owner_uid.json",
+                        timeout=3,
+                    )
+                    if owner_resp.status_code == 200:
+                        owner_val = owner_resp.json()
+                        set_firebase_alert_owner(
+                            owner_val if isinstance(owner_val, str) else ""
+                        )
+                        # Resets in-memory monitoring when a different account
+                        # takes over the live stream.
+                        sync_runtime_alert_owner()
+                except Exception:
+                    pass
 
                 resp = _r.get(f"{FIREBASE_DATABASE_URL}/system_control/ai_server.json", timeout=3)
                 if resp.status_code == 200:

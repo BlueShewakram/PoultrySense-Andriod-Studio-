@@ -35,6 +35,14 @@ object NotificationHelper {
         }
     }
 
+    fun cancelAll(context: Context) {
+        try {
+            NotificationManagerCompat.from(context).cancelAll()
+        } catch (_: Exception) {
+            // No notification permission or manager unavailable.
+        }
+    }
+
     fun sendFlockNotification(
         context: Context,
         title: String,
