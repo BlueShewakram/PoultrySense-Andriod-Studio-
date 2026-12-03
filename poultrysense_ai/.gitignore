@@ -14,9 +14,19 @@ __pycache__/
 *.pyd
 
 # Model downloads / weights
+# Ignore generic/auto-downloaded weights (yolo26n.pt, yolo26n-cls.pt, ...)
+# and auto-generated exports (*.onnx, *.tflite).
 *.pt
 *.onnx
 *.tflite
+
+# Keep only the production models the AI server actually loads.
+!models/PoultrySense_ChickenDet_v5_26n.pt
+!models/PoultrySense_BehaviorModel_v2_26n.pt
+!models/PoultrySense_HealthClassifier.pt
+
+# Recorded scan videos / batch folders (large, machine-local only)
+recordings/
 
 # Logs
 *.log
