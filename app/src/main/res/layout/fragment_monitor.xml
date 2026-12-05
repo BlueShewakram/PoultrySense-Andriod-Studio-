@@ -816,14 +816,36 @@
                     </LinearLayout>
 
                     <!-- Active Detected Subjects Header -->
-                    <TextView
-                        android:layout_width="wrap_content"
+                    <LinearLayout
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="16dp"
-                        android:fontFamily="sans-serif-bold"
-                        android:text="Active Flock Members"
-                        android:textColor="#0F172A"
-                        android:textSize="13sp" />
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:fontFamily="sans-serif-bold"
+                            android:text="Active Flock Members"
+                            android:textColor="#0F172A"
+                            android:textSize="13sp" />
+
+                        <TextView
+                            android:id="@+id/btnConfigureColorReid"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:background="@drawable/bg_healthy_badge"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:fontFamily="sans-serif-bold"
+                            android:paddingHorizontal="10dp"
+                            android:paddingVertical="4dp"
+                            android:text="Paint Color ReID"
+                            android:textColor="@color/primary"
+                            android:textSize="11sp" />
+                    </LinearLayout>
 
                     <!-- Subject Item 1 -->
                     <LinearLayout

@@ -40,7 +40,10 @@ data class DetectionItem(
     @SerializedName("identity_confidence") val identityConfidence: Double? = 0.0,
     @SerializedName("identity_reliable") val identityReliable: Boolean? = false,
     @SerializedName("persistent_alert_state") val persistentAlertState: String? = null,
-    @SerializedName("persistent_alert_active") val persistentAlertActive: Boolean? = false
+    @SerializedName("persistent_alert_active") val persistentAlertActive: Boolean? = false,
+    @SerializedName("paint_color") val paintColor: String? = null,
+    @SerializedName("paint_confidence") val paintConfidence: Double? = 0.0,
+    @SerializedName("reid_source") val reidSource: String? = null
 )
 
 data class PersistentAlertItem(

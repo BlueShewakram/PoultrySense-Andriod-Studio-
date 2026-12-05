@@ -124,8 +124,10 @@ class DetectionOverlayView @JvmOverloads constructor(
             val isStanding = behaviorLower == "stand" || (!isWalking && !isPecking && !isResting && !isRecumbent)
             val isActivelyMoving = isWalking || isPecking || (item.motion ?: 0.0) >= 1.5
 
+            val paintLabel = item.paintColor?.takeIf { it.isNotBlank() }?.uppercase(java.util.Locale.getDefault())
             val label = buildString {
                 if (trackId > 0) append('#').append(trackId) else append("CHICKEN")
+                if (paintLabel != null) append(' ').append(paintLabel)
                 when {
                     // Authoritative Gemini clinical diagnosis
                     isGemini && isHighConcern -> append(" CRITICAL ALERT \u2713")

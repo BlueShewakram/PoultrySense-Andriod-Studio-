@@ -1,25 +1,38 @@
 package com.example.poultrysense.ui.history
 
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
+import android.view.HapticFeedbackConstants
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.RecyclerView
 import com.example.poultrysense.R
 import com.example.poultrysense.data.CheckupSessionManager
+import com.example.poultrysense.data.MonitoringCalendar
 import com.example.poultrysense.data.ServerPreferences
+import com.example.poultrysense.data.models.MonitoringDayGroup
+import com.example.poultrysense.data.models.ScanSession
 import com.example.poultrysense.databinding.ItemHistoryBinding
 import java.util.Locale
+import kotlin.math.roundToInt
 
 class HistoryAdapter(
     private var batches: List<CheckupSessionManager.BatchGroup>,
     private val onContinueBatch: (CheckupSessionManager.BatchGroup) -> Unit,
-    private val onDoneBatch: (CheckupSessionManager.BatchGroup) -> Unit
+    private val onDoneBatch: (CheckupSessionManager.BatchGroup) -> Unit,
+    private val onLongPressBatch: (CheckupSessionManager.BatchGroup) -> Unit,
+    private val onLongPressDay: (CheckupSessionManager.BatchGroup, MonitoringDayGroup) -> Unit,
+    private val onLongPressSession: (CheckupSessionManager.BatchGroup, MonitoringDayGroup, ScanSession) -> Unit
 ) : RecyclerView.Adapter<HistoryAdapter.HistoryViewHolder>() {
+
+    private val expandedDayStates = mutableMapOf<String, Boolean>()
 
     class HistoryViewHolder(val binding: ItemHistoryBinding) : RecyclerView.ViewHolder(binding.root)
 
@@ -36,12 +49,23 @@ class HistoryAdapter(
     override fun onBindViewHolder(holder: HistoryViewHolder, position: Int) {
         val batch = batches[position]
         val ctx = holder.itemView.context
+        val todayKey = MonitoringCalendar.currentManilaDateKey()
+
+        holder.itemView.isLongClickable = true
+        holder.itemView.setOnLongClickListener { view ->
+            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            onLongPressBatch(batch)
+            true
+        }
 
         with(holder.binding) {
             tvBatchTitle.text = batch.batchName
             tvBatchBarnLocation.text = listOf(batch.barnName, batch.zoneName)
                 .filter { it.isNotBlank() }
                 .joinToString(" • ")
+
+            val todayDay = batch.days.firstOrNull { it.dateKey == todayKey }
+            val continueTargetDay = todayDay?.dayNumber ?: (batch.latestDayNumber + 1)
 
             if (batch.isCompleted) {
                 tvBatchStatusBadge.text = "Completed • ${batch.days.size} Day(s)"
@@ -53,12 +77,13 @@ class HistoryAdapter(
                 tvBatchStatusBadge.setBackgroundResource(R.drawable.bg_healthy_badge)
                 tvBatchStatusBadge.setTextColor(ContextCompat.getColor(ctx, R.color.primary))
                 layoutBatchActions.visibility = View.VISIBLE
-                btnContinueBatch.text = "Continue Day ${batch.latestDayNumber + 1}"
+                btnContinueBatch.text = "Continue Day $continueTargetDay"
             }
 
             layoutBatchDays.removeAllViews()
             val inflater = LayoutInflater.from(ctx)
 
+<<<<<<< HEAD
             for (day in batch.days) {
                 val row = inflater.inflate(R.layout.item_history_day_row, layoutBatchDays, false)
                 val tvDayTitle = row.findViewById<TextView>(R.id.tvDayTitle)
@@ -67,46 +92,49 @@ class HistoryAdapter(
                 val tvDayBaseline = row.findViewById<TextView>(R.id.tvDayBaseline)
                 val tvDayFlagged = row.findViewById<TextView>(R.id.tvDayFlagged)
                 val tvDayVideoLink = row.findViewById<TextView>(R.id.tvDayVideoLink)
+=======
+            batch.days.forEachIndexed { dayIndex, day ->
+                val dayRow = inflater.inflate(R.layout.item_history_day_row, layoutBatchDays, false)
+                val layoutDayHeader = dayRow.findViewById<LinearLayout>(R.id.layoutDayHeader)
+                val tvDayChevron = dayRow.findViewById<TextView>(R.id.tvDayChevron)
+                val tvDayTitle = dayRow.findViewById<TextView>(R.id.tvDayTitle)
+                val tvDayVerdict = dayRow.findViewById<TextView>(R.id.tvDayVerdict)
+                val tvDayMeta = dayRow.findViewById<TextView>(R.id.tvDayMeta)
+                val tvDayProgressLabel = dayRow.findViewById<TextView>(R.id.tvDayProgressLabel)
+                val progressDayTarget = dayRow.findViewById<ProgressBar>(R.id.progressDayTarget)
+                val tvDayBaseline = dayRow.findViewById<TextView>(R.id.tvDayBaseline)
+                val layoutDaySessions = dayRow.findViewById<LinearLayout>(R.id.layoutDaySessions)
+>>>>>>> ce8dcfc (new updated)
 
-                val verdict = day.effectiveDayVerdict
-                tvDayTitle.text = "Day ${day.dayNumber}"
-                tvDayVerdict.text = verdict
+                tvDayTitle.text = "Day ${day.dayNumber} – ${day.displayDate}"
+                applyVerdictBadge(ctx, tvDayVerdict, day.dayVerdict)
 
-                val verdictLower = verdict.lowercase(Locale.getDefault())
-                when {
-                    verdictLower.contains("critical") || verdictLower.contains("action") -> {
-                        tvDayVerdict.setBackgroundResource(R.drawable.bg_critical_badge)
-                        tvDayVerdict.setTextColor(ContextCompat.getColor(ctx, R.color.critical))
-                    }
-                    verdictLower.contains("monitor") || verdictLower.contains("warn") -> {
-                        tvDayVerdict.setBackgroundResource(R.drawable.bg_warning_badge)
-                        tvDayVerdict.setTextColor(ContextCompat.getColor(ctx, R.color.warning))
-                    }
-                    else -> {
-                        tvDayVerdict.setBackgroundResource(R.drawable.bg_healthy_badge)
-                        tvDayVerdict.setTextColor(ContextCompat.getColor(ctx, R.color.primary))
-                    }
-                }
+                val totalRecordedStr = MonitoringCalendar.formatDuration(day.totalRecordedSec)
+                val sessWord = if (day.sessions.size == 1) "1 session" else "${day.sessions.size} sessions"
+                tvDayMeta.text = "Total recorded: $totalRecordedStr • $sessWord"
 
-                val durationLabel = if (day.durationSec >= 3600) {
-                    String.format(Locale.getDefault(), "%.1fh recorded", day.durationSec / 3600.0)
-                } else if (day.durationSec >= 60) {
-                    String.format(Locale.getDefault(), "%.0fm recorded", day.durationSec / 60.0)
+                val recordedMins = (day.totalRecordedSec / 60.0).roundToInt()
+                val targetMins = day.dailyTargetMinutes.coerceAtLeast(1)
+                val targetStr = MonitoringCalendar.formatTargetDuration(targetMins)
+                val progressDisplay = if (day.totalRecordedSec > 0.0 && recordedMins == 0) {
+                    MonitoringCalendar.formatDurationCompact(day.totalRecordedSec)
                 } else {
-                    "${day.durationHours}h target"
+                    "$recordedMins min"
                 }
+                tvDayProgressLabel.text = "Daily progress: $progressDisplay / $targetStr"
+                progressDayTarget.max = targetMins
+                progressDayTarget.progress = recordedMins.coerceIn(0, targetMins)
 
-                val dateTimeLabel = listOf(day.date, day.time).filter { it.isNotBlank() }.joinToString(" • ")
-                tvDayMeta.text = "$dateTimeLabel • $durationLabel • ${day.totalFlock} birds • Health ${day.healthIndex}"
-
-                val b = day.dayBaseline
+                val b = day.aggregatedBaseline
+                val birdSummary = "${day.totalFlockObserved} birds (${day.healthyCount} normal, ${day.flaggedCount} flagged) • Health ${day.healthIndex}"
                 tvDayBaseline.text = if (b != null && b.sampleCount > 0) {
-                    val baseLine = "Baseline: Walk ${b.walkPct}% • Peck ${b.peckPct}% • Rest ${b.restPct}% • Stand ${b.standPct}%"
-                    if (b.verdictReason.isNotBlank()) "$baseLine\nVerdict: ${b.verdictReason}" else baseLine
+                    val baseLine = "$birdSummary\nBaseline: Walk ${b.walkPct}% • Peck ${b.peckPct}% • Rest ${b.restPct}% • Stand ${b.standPct}%"
+                    if (day.verdictReason.isNotBlank()) "$baseLine\nVerdict: ${day.verdictReason}" else baseLine
                 } else {
-                    "Baseline: Health Index ${day.healthIndex} (${day.healthyCount}/${day.totalFlock} normal)"
+                    if (day.verdictReason.isNotBlank()) "$birdSummary\n${day.verdictReason}" else birdSummary
                 }
 
+<<<<<<< HEAD
                 val flagged = day.safeChickenDetails
                     .filter { detail ->
                         val tier = detail.anomalyTier.orEmpty()
@@ -164,19 +192,140 @@ class HistoryAdapter(
                                 Toast.LENGTH_LONG
                             ).show()
                         }
+=======
+                // Populate individual sessions inside this monitoring day
+                layoutDaySessions.removeAllViews()
+                for (session in day.sessions) {
+                    val sessionRow = inflater.inflate(R.layout.item_history_session_row, layoutDaySessions, false)
+                    bindSessionRow(ctx, sessionRow, session)
+                    sessionRow.setOnLongClickListener { view ->
+                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        onLongPressSession(batch, day, session)
+                        true
+>>>>>>> ce8dcfc (new updated)
                     }
-                } else {
-                    tvDayVideoLink.visibility = View.GONE
+                    layoutDaySessions.addView(sessionRow)
                 }
 
-                layoutBatchDays.addView(row)
+                val expandKey = "${batch.batchId}|${day.dateKey}"
+                val defaultExpanded = (dayIndex == batch.days.lastIndex)
+                val isExpanded = expandedDayStates[expandKey] ?: defaultExpanded
+
+                fun renderExpandState(expanded: Boolean) {
+                    tvDayChevron.text = if (expanded) "▼" else "▶"
+                    layoutDaySessions.visibility = if (expanded) View.VISIBLE else View.GONE
+                }
+                renderExpandState(isExpanded)
+
+                layoutDayHeader.setOnClickListener {
+                    val next = !(expandedDayStates[expandKey] ?: defaultExpanded)
+                    expandedDayStates[expandKey] = next
+                    renderExpandState(next)
+                }
+
+                val dayLongClick = View.OnLongClickListener { view ->
+                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    onLongPressDay(batch, day)
+                    true
+                }
+                layoutDayHeader.setOnLongClickListener(dayLongClick)
+                dayRow.setOnLongClickListener(dayLongClick)
+
+                layoutBatchDays.addView(dayRow)
             }
 
-            // Combined Batch Summary & Conclusion across Days 1..N
             bindBatchConclusion(holder, batch)
 
             btnContinueBatch.setOnClickListener { onContinueBatch(batch) }
             btnDoneBatch.setOnClickListener { onDoneBatch(batch) }
+        }
+    }
+
+    private fun bindSessionRow(
+        ctx: android.content.Context,
+        sessionRow: View,
+        session: ScanSession
+    ) {
+        val tvSessionTitle = sessionRow.findViewById<TextView>(R.id.tvSessionTitle)
+        val tvSessionTimeRange = sessionRow.findViewById<TextView>(R.id.tvSessionTimeRange)
+        val tvSessionVerdict = sessionRow.findViewById<TextView>(R.id.tvSessionVerdict)
+        val tvSessionDuration = sessionRow.findViewById<TextView>(R.id.tvSessionDuration)
+        val tvSessionDetails = sessionRow.findViewById<TextView>(R.id.tvSessionDetails)
+        val tvSessionVideoLink = sessionRow.findViewById<TextView>(R.id.tvSessionVideoLink)
+
+        val idx = session.sessionIndexInDay.coerceAtLeast(1)
+        tvSessionTitle.text = "Session $idx"
+
+        val startTxt = session.effectiveStartTimeText
+        val endTxt = session.effectiveEndTimeText
+        tvSessionTimeRange.text = when {
+            startTxt.isNotBlank() && endTxt.isNotBlank() && startTxt != endTxt -> "$startTxt – $endTxt"
+            endTxt.isNotBlank() -> endTxt
+            startTxt.isNotBlank() -> startTxt
+            else -> "--"
+        }
+
+        applyVerdictBadge(ctx, tvSessionVerdict, session.effectiveDayVerdict)
+
+        val recordedLabel = MonitoringCalendar.formatDuration(session.effectiveDurationSec)
+        val targetLabel = MonitoringCalendar.formatTargetDuration(session.effectiveTargetMinutes)
+        tvSessionDuration.text = "Recorded: $recordedLabel • Target: $targetLabel"
+
+        val b = session.dayBaseline
+        val birdsPart = "${session.totalFlock} birds (${session.healthyCount} normal, ${session.illCount} flagged) • Health ${session.healthIndex}"
+        tvSessionDetails.text = if (b != null && b.sampleCount > 0) {
+            "$birdsPart\nWalk ${b.walkPct}% • Peck ${b.peckPct}% • Rest ${b.restPct}% • Stand ${b.standPct}%"
+        } else {
+            birdsPart
+        }
+
+        val rawVidUrl = session.videoUrl.ifBlank {
+            if (session.videoPath.isNotBlank()) "/recordings/${session.videoPath}" else ""
+        }
+        if (rawVidUrl.isNotBlank()) {
+            tvSessionVideoLink.visibility = View.VISIBLE
+            tvSessionVideoLink.setOnClickListener {
+                val fullUrl = if (rawVidUrl.startsWith("http")) {
+                    rawVidUrl
+                } else {
+                    val base = ServerPreferences.getBaseUrl(ctx).trimEnd('/')
+                    "$base$rawVidUrl"
+                }
+                try {
+                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(fullUrl)))
+                } catch (_: Exception) {
+                    Toast.makeText(
+                        ctx,
+                        "Cannot open video right now. Make sure your AI Hub PC is online on the same Wi-Fi.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        } else {
+            tvSessionVideoLink.visibility = View.GONE
+        }
+    }
+
+    private fun applyVerdictBadge(
+        ctx: android.content.Context,
+        badgeView: TextView,
+        verdict: String
+    ) {
+        badgeView.text = verdict
+        val lower = verdict.lowercase(Locale.getDefault())
+        when {
+            lower.contains("critical") || lower.contains("action") -> {
+                badgeView.setBackgroundResource(R.drawable.bg_critical_badge)
+                badgeView.setTextColor(ContextCompat.getColor(ctx, R.color.critical))
+            }
+            lower.contains("monitor") || lower.contains("warn") -> {
+                badgeView.setBackgroundResource(R.drawable.bg_warning_badge)
+                badgeView.setTextColor(ContextCompat.getColor(ctx, R.color.warning))
+            }
+            else -> {
+                badgeView.setBackgroundResource(R.drawable.bg_healthy_badge)
+                badgeView.setTextColor(ContextCompat.getColor(ctx, R.color.primary))
+            }
         }
     }
 
@@ -185,60 +334,40 @@ class HistoryAdapter(
         batch: CheckupSessionManager.BatchGroup
     ) {
         val ctx = holder.itemView.context
-        val days = batch.days
-        if (days.isEmpty()) {
+        if (batch.days.isEmpty()) {
             holder.binding.cardBatchConclusion.visibility = View.GONE
             return
         }
         holder.binding.cardBatchConclusion.visibility = View.VISIBLE
 
-        val dayCount = days.size
-        val firstDay = days.first().dayNumber
-        val lastDay = days.last().dayNumber
-        val rangeLabel = if (dayCount == 1) "Day $firstDay" else "Days $firstDay–$lastDay"
+        val summary = batch.combinedSummary
+        val totalRecordedLabel = MonitoringCalendar.formatDuration(summary.totalRecordedSec)
+        val avgText = summary.avgBaseline?.takeIf { it.sampleCount > 0 }?.let { b ->
+            "\nOverall Avg: Walk ${b.walkPct}% • Peck ${b.peckPct}% • Rest ${b.restPct}% • Stand ${b.standPct}%"
+        } ?: ""
 
-        val perDayTimeline = days.joinToString(" • ") { "Day ${it.dayNumber}: ${it.effectiveDayVerdict}" }
-        val baselines = days.mapNotNull { it.dayBaseline?.takeIf { b -> b.sampleCount > 0 } }
-        val totalFlagged = days.sumOf { it.illCount }
+        holder.binding.tvBatchConclusionTitle.text = summary.title
+        holder.binding.tvBatchConclusionBody.text =
+            "${summary.perDayTimeline}\n" +
+                "Total Monitoring: $totalRecordedLabel • ${summary.totalSessions} session(s) • " +
+                "${summary.totalFlockObserved} bird(s) (${summary.flaggedBirdCount} flagged)$avgText\n" +
+                summary.conclusionLine
 
-        val hasCritical = days.any { it.effectiveDayVerdict.contains("Critical", ignoreCase = true) }
-        val hasAction = days.any { it.effectiveDayVerdict.contains("Action", ignoreCase = true) }
-        val hasMonitor = days.any { it.effectiveDayVerdict.contains("Monitor", ignoreCase = true) }
-
-        val conclusionLine = when {
-            hasCritical -> "Conclusion: Critical immobility or severe alert detected — inspect the flagged chicken(s) immediately."
-            hasAction || totalFlagged > 0 -> "Conclusion: Attention needed — $totalFlagged flagged bird(s) or significant activity drop observed across $rangeLabel."
-            hasMonitor -> "Conclusion: Monitor closely — mild behavioral dip detected; continue daily scans."
-            dayCount == 1 -> "Conclusion: Day $firstDay baseline saved. Continue Day ${lastDay + 1} tomorrow to track multi-day flock trends."
-            else -> "Conclusion: Combining all $dayCount days, flock behavior remains healthy and consistent."
-        }
-
-        val avgText = if (baselines.isNotEmpty()) {
-            val avgWalk = String.format(Locale.getDefault(), "%.1f", baselines.map { it.walkPct }.average())
-            val avgPeck = String.format(Locale.getDefault(), "%.1f", baselines.map { it.peckPct }.average())
-            val avgRest = String.format(Locale.getDefault(), "%.1f", baselines.map { it.restPct }.average())
-            "\nOverall Avg: Walk $avgWalk% • Peck $avgPeck% • Rest $avgRest%"
-        } else {
-            ""
-        }
-
-        holder.binding.tvBatchConclusionTitle.text = "Combined Summary ($rangeLabel)"
-        holder.binding.tvBatchConclusionBody.text = "$perDayTimeline$avgText\n$conclusionLine"
-
+        val verdictLower = summary.overallVerdict.lowercase(Locale.getDefault())
         when {
-            hasCritical || hasAction -> {
-                holder.binding.cardBatchConclusion.setCardBackgroundColor(android.graphics.Color.parseColor("#FEF2F2"))
-                holder.binding.cardBatchConclusion.strokeColor = android.graphics.Color.parseColor("#FECACA")
+            verdictLower.contains("critical") || verdictLower.contains("action") -> {
+                holder.binding.cardBatchConclusion.setCardBackgroundColor(Color.parseColor("#FEF2F2"))
+                holder.binding.cardBatchConclusion.strokeColor = Color.parseColor("#FECACA")
                 holder.binding.tvBatchConclusionTitle.setTextColor(ContextCompat.getColor(ctx, R.color.critical))
             }
-            hasMonitor -> {
-                holder.binding.cardBatchConclusion.setCardBackgroundColor(android.graphics.Color.parseColor("#FFFBEB"))
-                holder.binding.cardBatchConclusion.strokeColor = android.graphics.Color.parseColor("#FDE68A")
+            verdictLower.contains("monitor") -> {
+                holder.binding.cardBatchConclusion.setCardBackgroundColor(Color.parseColor("#FFFBEB"))
+                holder.binding.cardBatchConclusion.strokeColor = Color.parseColor("#FDE68A")
                 holder.binding.tvBatchConclusionTitle.setTextColor(ContextCompat.getColor(ctx, R.color.warning))
             }
             else -> {
-                holder.binding.cardBatchConclusion.setCardBackgroundColor(android.graphics.Color.parseColor("#F0FDF4"))
-                holder.binding.cardBatchConclusion.strokeColor = android.graphics.Color.parseColor("#BBF7D0")
+                holder.binding.cardBatchConclusion.setCardBackgroundColor(Color.parseColor("#F0FDF4"))
+                holder.binding.cardBatchConclusion.strokeColor = Color.parseColor("#BBF7D0")
                 holder.binding.tvBatchConclusionTitle.setTextColor(ContextCompat.getColor(ctx, R.color.primary))
             }
         }

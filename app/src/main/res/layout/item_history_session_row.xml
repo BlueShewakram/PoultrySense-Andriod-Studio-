@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginTop="8dp"
+    android:background="@drawable/bg_date_chip"
+    android:backgroundTint="@color/surface"
+    android:foreground="?attr/selectableItemBackground"
+    android:longClickable="true"
+    android:orientation="vertical"
+    android:padding="11dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/tvSessionTitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="sans-serif-black"
+            android:text="Session 1"
+            android:textColor="@color/primary"
+            android:textSize="12.5sp" />
+
+        <TextView
+            android:id="@+id/tvSessionTimeRange"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:fontFamily="sans-serif-medium"
+            android:text="1:55 AM – 2:10 AM"
+            android:textColor="@color/text_secondary"
+            android:textSize="11.5sp" />
+
+        <TextView
+            android:id="@+id/tvSessionVerdict"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_healthy_badge"
+            android:fontFamily="sans-serif-bold"
+            android:paddingHorizontal="7dp"
+            android:paddingVertical="2dp"
+            android:text="Healthy"
+            android:textColor="@color/primary"
+            android:textSize="10sp" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/tvSessionDuration"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:fontFamily="sans-serif-bold"
+        android:text="Recorded: 15 minutes • Target: 4 hrs (240 min)"
+        android:textColor="@color/text_primary"
+        android:textSize="11.5sp" />
+
+    <TextView
+        android:id="@+id/tvSessionDetails"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="3dp"
+        android:fontFamily="sans-serif"
+        android:text="6 birds (6 normal, 0 flagged) • Health 100.0%"
+        android:textColor="@color/text_muted"
+        android:textSize="11sp" />
+
+    <TextView
+        android:id="@+id/tvSessionVideoLink"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="5dp"
+        android:background="?attr/selectableItemBackground"
+        android:fontFamily="sans-serif-bold"
+        android:paddingVertical="2dp"
+        android:text="▶ View Recorded Video"
+        android:textColor="@color/primary"
+        android:textSize="11sp"
+        android:visibility="gone" />
+
+</LinearLayout>

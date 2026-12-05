@@ -35,6 +35,7 @@ import com.example.poultrysense.data.models.DetectionItem
 import com.example.poultrysense.data.models.DetectionOverlayResponse
 import com.example.poultrysense.data.models.TierLabels
 import com.example.poultrysense.databinding.DialogConfirmActionBinding
+import com.example.poultrysense.databinding.DialogPaintColorReidBinding
 import com.example.poultrysense.databinding.DialogScanMonitoringSetupBinding
 import com.example.poultrysense.databinding.FragmentMonitorBinding
 import com.google.firebase.database.DataSnapshot
@@ -48,6 +49,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.example.poultrysense.data.CheckupSessionManager
+import com.example.poultrysense.data.MonitoringCalendar
 import com.example.poultrysense.databinding.DialogScheduleCheckupBinding
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -132,6 +134,11 @@ class MonitorFragment : Fragment() {
         setupOfflineRetry()
         setupCuteMascotAlert()
         setupCheckupSessionControls()
+        binding.btnConfigureColorReid.setOnClickListener {
+            val ctx = context ?: return@setOnClickListener
+            it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            showPaintColorReIdSheet(ctx)
+        }
 
         binding.layoutConnectionBadge.setOnClickListener {
             if (binding.layoutMonitorOffline.visibility == View.VISIBLE) {
@@ -1030,6 +1037,11 @@ class MonitorFragment : Fragment() {
     ) {
         val ctx = context ?: return
         val trackId = detection.trackId ?: index
+<<<<<<< HEAD
+=======
+        val tagInfo = ChickenTagHelper.getTagByColorName(detection.paintColor)
+            ?: ChickenTagHelper.getTagInfo(trackId)
+>>>>>>> ce8dcfc (new updated)
         val conf = ((detection.confidence ?: 0.0) * 100).toInt()
         val detail = detection.healthDetail?.takeIf { it.isNotEmpty() } ?: "Normal Locomotion"
         val tier = detection.anomalyTier ?: "Normal"
@@ -1037,7 +1049,18 @@ class MonitorFragment : Fragment() {
         val geminiVerified = detection.geminiVerified ?: false
 
         val verdictSource = if (geminiVerified) "✓ Gemini" else "Local"
+<<<<<<< HEAD
         tvTitle.text = "Chicken #$trackId ($verdictSource • ${TierLabels.forTier(tier)})"
+=======
+        val paintSuffix = when {
+            detection.reidSource == "color_paint" && !detection.paintColor.isNullOrBlank() ->
+                "${tagInfo.colorName} Paint"
+            trackId == ChickenTagHelper.UNPAINTED_SLOT || detection.paintColor.equals("unpainted", ignoreCase = true) ->
+                "Unpainted"
+            else -> "${tagInfo.colorName} Tag"
+        }
+        tvTitle.text = "Chicken #$trackId [$paintSuffix] ($verdictSource • ${TierLabels.forTier(tier)})"
+>>>>>>> ce8dcfc (new updated)
         tvNum.text = "#$trackId"
 
         // Neutral identity badge; no physical color tag coding.
@@ -1173,7 +1196,9 @@ class MonitorFragment : Fragment() {
         val elapsedSec = CheckupSessionManager.getElapsedSeconds(ctx).coerceAtLeast(0L)
         val targetHours = (CheckupSessionManager.getDurationMinutes(ctx) / 60).coerceIn(1, 7)
         val dayNum = CheckupSessionManager.getActiveDayNumber(ctx)
+        val batchId = CheckupSessionManager.getActiveBatchId(ctx)
         val batchName = CheckupSessionManager.getActiveBatchName(ctx).ifBlank { "Active Batch" }
+        val nextSessionNum = CheckupSessionManager.getNextSessionIndexForToday(ctx, batchId)
 
         if (elapsedSec < 3600L) {
             val mins = elapsedSec / 60L
@@ -1182,16 +1207,16 @@ class MonitorFragment : Fragment() {
             val sheet = DialogConfirmActionBinding.inflate(layoutInflater)
             dialog.setContentView(sheet.root)
 
-            sheet.tvConfirmTitle.text = "Stop Day $dayNum Scan Early?"
-            sheet.tvConfirmSubtitle.text = "$batchName • Goal: $targetHours hour${if (targetHours > 1) "s" else ""}"
+            sheet.tvConfirmTitle.text = "Stop Day $dayNum • Session $nextSessionNum?"
+            sheet.tvConfirmSubtitle.text = "$batchName • Target: $targetHours hour${if (targetHours > 1) "s" else ""}"
             sheet.tvConfirmMessage.text =
-                "Recorded so far: ${mins}m ${secs}s\n\n" +
-                    "If you stop now, what was recorded so far will be saved as Day $dayNum's baseline in History."
+                "Recorded this session: ${mins}m ${secs}s\n\n" +
+                    "Stopping now will save Session $nextSessionNum under Day $dayNum in History. You can resume Day $dayNum anytime today without creating Day ${dayNum + 1}."
 
             if (elapsedSec < 300L) {
                 sheet.cardConfirmWarning.visibility = View.VISIBLE
                 sheet.tvConfirmWarning.text =
-                    "Heads up: Less than 5 minutes was recorded, so today's behavior baseline may not be accurate yet."
+                    "Heads up: Less than 5 minutes was recorded in this session. You can resume later today to accumulate more monitoring time for Day $dayNum."
             } else {
                 sheet.cardConfirmWarning.visibility = View.GONE
             }
@@ -1270,12 +1295,29 @@ class MonitorFragment : Fragment() {
                 sheet.tilBatchName.visibility = View.GONE
                 val prev = selectedPrevBatch
                 if (prev != null) {
-                    val nextDay = CheckupSessionManager.getNextDayForBatch(ctx, prev.batchId)
+                    val targetDay = CheckupSessionManager.getNextDayForBatch(ctx, prev.batchId)
+                    val todayGroup = CheckupSessionManager.getTodayDayGroup(ctx, prev.batchId)
+                    val nextSessionIdx = CheckupSessionManager.getNextSessionIndexForToday(ctx, prev.batchId)
+                    val isSameDayResume = todayGroup != null
+
                     sheet.cardSelectedPrevBatch.visibility = View.VISIBLE
-                    sheet.tvSelectedPrevBatchName.text = "${prev.batchName} • Day $nextDay"
-                    sheet.tvSelectedPrevBatchMeta.text = "Previous: Day ${prev.latestDayNumber} (${prev.latestVerdict})"
+                    sheet.tvSelectedPrevBatchName.text = if (isSameDayResume) {
+                        "${prev.batchName} • Day $targetDay (Session $nextSessionIdx)"
+                    } else {
+                        "${prev.batchName} • Day $targetDay"
+                    }
+                    sheet.tvSelectedPrevBatchMeta.text = if (isSameDayResume && todayGroup != null) {
+                        val durToday = MonitoringCalendar.formatDurationCompact(todayGroup.totalRecordedSec)
+                        "Today (${todayGroup.displayDate}): $durToday across ${todayGroup.sessions.size} session(s) • ${todayGroup.dayVerdict}"
+                    } else {
+                        "Previous: Day ${prev.latestDayNumber} (${prev.latestVerdict})"
+                    }
                     sheet.tvChangePrevBatch.visibility = if (activeBatches.size > 1) View.VISIBLE else View.GONE
-                    sheet.btnConfirmStartScan.text = "Start Day $nextDay Scan ($selectedHours hr${if (selectedHours > 1) "s" else ""})"
+                    sheet.btnConfirmStartScan.text = if (isSameDayResume) {
+                        "Resume Day $targetDay • Session $nextSessionIdx (${selectedHours}h)"
+                    } else {
+                        "Start Day $targetDay Scan ($selectedHours hr${if (selectedHours > 1) "s" else ""})"
+                    }
                 }
             }
         }
@@ -1299,13 +1341,7 @@ class MonitorFragment : Fragment() {
                 return@setOnClickListener
             }
             isNewBatch = false
-            val prev = selectedPrevBatch
-            val sameDay = prev != null && CheckupSessionManager.wasLastDayScannedToday(ctx, prev.batchId)
-            when {
-                sameDay && prev != null -> showInlineWarning("Day ${prev.latestDayNumber} was already recorded today (${prev.days.lastOrNull()?.date}). Normally Day ${prev.latestDayNumber + 1} is scanned tomorrow.")
-                !isStreamReceivingFrames -> showInlineWarning("Camera is currently offline. You can still start for testing, or connect your AI Hub first to record live video.")
-                else -> showInlineWarning(null)
-            }
+            showInlineWarning(if (!isStreamReceivingFrames) "Camera is currently offline. You can still start for testing, or connect your AI Hub first to record live video." else null)
             refreshBatchModeUI()
         }
 
@@ -1329,8 +1365,14 @@ class MonitorFragment : Fragment() {
                     strokeWidth = (1.2f * density).toInt()
                 }
                 val tv = android.widget.TextView(ctx).apply {
-                    val nextD = CheckupSessionManager.getNextDayForBatch(ctx, b.batchId)
-                    text = "${b.batchName} • Continue Day $nextD (Prev: Day ${b.latestDayNumber} • ${b.latestVerdict})"
+                    val targetDay = CheckupSessionManager.getNextDayForBatch(ctx, b.batchId)
+                    val sameDay = CheckupSessionManager.isBatchActiveToday(ctx, b.batchId)
+                    val nextSess = CheckupSessionManager.getNextSessionIndexForToday(ctx, b.batchId)
+                    text = if (sameDay) {
+                        "${b.batchName} • Resume Day $targetDay (Session $nextSess • ${b.latestVerdict})"
+                    } else {
+                        "${b.batchName} • Continue Day $targetDay (Prev: Day ${b.latestDayNumber} • ${b.latestVerdict})"
+                    }
                     textSize = 12.5f
                     setTextColor(Color.parseColor("#0F172A"))
                     val pad = (12 * density).toInt()
@@ -1368,11 +1410,8 @@ class MonitorFragment : Fragment() {
         }
 
         // Initial validation / status banner
-        val preselectedSameDay = !isNewBatch && selectedPrevBatch != null &&
-            CheckupSessionManager.wasLastDayScannedToday(ctx, selectedPrevBatch!!.batchId)
         when {
             !barnZone.hasCamera -> showInlineWarning("No camera is assigned to ${barnZone.barnName}. Please select a barn with a camera first.")
-            preselectedSameDay -> showInlineWarning("Day ${selectedPrevBatch!!.latestDayNumber} was already recorded today (${selectedPrevBatch!!.days.lastOrNull()?.date}). Normally Day ${selectedPrevBatch!!.latestDayNumber + 1} is scanned tomorrow.")
             !isStreamReceivingFrames -> showInlineWarning("Camera is currently offline. You can still start for testing, or connect your AI Hub first to record live video.")
             else -> showInlineWarning(null)
         }
@@ -1452,17 +1491,24 @@ class MonitorFragment : Fragment() {
 
         val active = isMonitoring && CheckupSessionManager.isSessionActive(ctx)
         if (active) {
+            val batchId = CheckupSessionManager.getActiveBatchId(ctx)
             val batchName = CheckupSessionManager.getActiveBatchName(ctx).ifBlank { "Active Batch" }
             val dayNum = CheckupSessionManager.getActiveDayNumber(ctx)
             val targetHours = (CheckupSessionManager.getDurationMinutes(ctx) / 60).coerceIn(1, 7)
+            val nextSess = CheckupSessionManager.getNextSessionIndexForToday(ctx, batchId)
+            val priorDaySec = CheckupSessionManager.getTodayDayGroup(ctx, batchId)?.totalRecordedSec ?: 0.0
 
             binding.tvSessionTitle.text = "Scan Monitoring Active"
-            binding.tvSessionSubtitle.text = "Recording Day $dayNum baseline & video ($targetHours hr target)"
+            binding.tvSessionSubtitle.text = if (priorDaySec > 0.0) {
+                "Day $dayNum • Session $nextSess (Prior today: ${MonitoringCalendar.formatDurationCompact(priorDaySec)} / ${targetHours}h)"
+            } else {
+                "Recording Day $dayNum • Session $nextSess ($targetHours hr target)"
+            }
             binding.viewSessionDot.backgroundTintList = ContextCompat.getColorStateList(ctx, R.color.accent_green)
             binding.layoutActiveSessionBanner.visibility = View.VISIBLE
-            binding.tvSessionTimerLabel.text = "Elapsed / Target (${targetHours}h):"
+            binding.tvSessionTimerLabel.text = "Session $nextSess Elapsed / Target (${targetHours}h):"
             binding.tvSessionBatchBadge.visibility = View.VISIBLE
-            binding.tvSessionBatchBadge.text = "$batchName • Day $dayNum"
+            binding.tvSessionBatchBadge.text = "$batchName • Day $dayNum • S$nextSess"
             binding.btnScanMonitoring.text = "Stop Scanning"
             binding.btnScanMonitoring.backgroundTintList = ContextCompat.getColorStateList(ctx, R.color.critical)
             startSessionTicker()
@@ -1551,11 +1597,9 @@ class MonitorFragment : Fragment() {
                 } else {
                     "Health Index: ${session.healthIndex}"
                 }
-                val videoNote = if (session.videoPath.isNotBlank()) {
-                    "\n\nVideo saved: ${session.videoPath}"
-                } else {
-                    ""
-                }
+                val updatedBatch = CheckupSessionManager.getAllBatches(safeActivity)
+                    .firstOrNull { it.batchId == session.effectiveBatchId }
+                val dayGroup = updatedBatch?.days?.firstOrNull { it.dateKey == session.effectiveDateKey }
                 val summaryDialog = BottomSheetDialog(safeActivity)
                 val summarySheet = DialogConfirmActionBinding.inflate(layoutInflater)
                 summaryDialog.setContentView(summarySheet.root)
@@ -1565,15 +1609,33 @@ class MonitorFragment : Fragment() {
                 } else {
                     ""
                 }
-                summarySheet.tvConfirmTitle.text = "${session.sessionNumber} Saved"
-                summarySheet.tvConfirmSubtitle.text = "Day Verdict: ${session.effectiveDayVerdict}"
+                val sessionWindow = listOf(session.effectiveStartTimeText, session.effectiveEndTimeText)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" – ")
+                val recordedStr = MonitoringCalendar.formatDuration(session.effectiveDurationSec)
+                val targetStr = MonitoringCalendar.formatTargetDuration(session.effectiveTargetMinutes)
+
+                summarySheet.tvConfirmTitle.text = "Day ${session.dayNumber} • Session ${session.sessionIndexInDay} Saved"
+                summarySheet.tvConfirmSubtitle.text = "${session.effectiveBatchName} • ${session.effectiveDayVerdict}"
                 val videoLine = if (session.videoPath.isNotBlank()) {
                     "\nVideo: Saved on PC (${session.videoPath})"
                 } else {
                     "\nVideo: Not recorded (camera was offline)"
                 }
+                val dayProgressLine = if (dayGroup != null) {
+                    "\nDay ${dayGroup.dayNumber} Total: ${MonitoringCalendar.formatDuration(dayGroup.totalRecordedSec)} / ${MonitoringCalendar.formatTargetDuration(dayGroup.dailyTargetMinutes)} (${dayGroup.sessions.size} session(s))"
+                } else {
+                    ""
+                }
+                val combinedLine = if (updatedBatch != null) {
+                    "\n${updatedBatch.combinedSummary.title}: ${updatedBatch.combinedSummary.overallVerdict}"
+                } else {
+                    ""
+                }
                 summarySheet.tvConfirmMessage.text =
-                    "Baseline: $baselineText$reasonLine\n" +
+                    "Session Time: $sessionWindow ($recordedStr)\n" +
+                        "Session Target: $targetStr$dayProgressLine$combinedLine\n\n" +
+                        "Baseline: $baselineText$reasonLine\n" +
                         "Birds Scanned: ${session.totalFlock} (${session.healthyCount} normal, ${session.illCount} flagged)$videoLine"
                 summarySheet.cardConfirmWarning.visibility = View.GONE
                 summarySheet.btnConfirmNegative.text = "Close"
@@ -1820,6 +1882,146 @@ class MonitorFragment : Fragment() {
         anim.duration = 480
         anim.interpolator = AccelerateDecelerateInterpolator()
         anim.start()
+    }
+
+    private fun showPaintColorReIdSheet(ctx: Context) {
+        val dialog = BottomSheetDialog(ctx)
+        val sheet = DialogPaintColorReidBinding.inflate(LayoutInflater.from(ctx))
+        dialog.setContentView(sheet.root)
+
+        val paintTags = ChickenTagHelper.getPaintPalette()
+        val selectedColors = paintTags.map { it.colorName.lowercase(Locale.US) }.toMutableSet()
+        val checkboxes = mutableMapOf<String, com.google.android.material.materialswitch.MaterialSwitch>()
+        val density = ctx.resources.displayMetrics.density
+
+        fun populateChoices() {
+            sheet.layoutColorChoices.removeAllViews()
+            checkboxes.clear()
+            for (tag in paintTags) {
+                val colorKey = tag.colorName.lowercase(Locale.US)
+                val row = android.widget.LinearLayout(ctx).apply {
+                    layoutParams = android.widget.LinearLayout.LayoutParams(
+                        android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                        android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = (6 * density).toInt() }
+                    orientation = android.widget.LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    setBackgroundResource(R.drawable.bg_kpi_stat_card)
+                    val pad = (10 * density).toInt()
+                    setPadding(pad, pad, pad, pad)
+                }
+
+                val badge = android.widget.TextView(ctx).apply {
+                    val size = (28 * density).toInt()
+                    layoutParams = android.widget.LinearLayout.LayoutParams(size, size)
+                    text = "#${tag.tagNumber}"
+                    textSize = 11f
+                    gravity = android.view.Gravity.CENTER
+                    setTextColor(Color.parseColor(tag.textColorHex))
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(Color.parseColor(tag.colorHex))
+                    }
+                }
+
+                val label = android.widget.TextView(ctx).apply {
+                    layoutParams = android.widget.LinearLayout.LayoutParams(
+                        0,
+                        android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                        1f
+                    ).apply { marginStart = (10 * density).toInt() }
+                    text = "Chicken #${tag.tagNumber} • ${tag.colorName} Paint"
+                    textSize = 13f
+                    setTextColor(Color.parseColor("#0F172A"))
+                }
+
+                val toggle = com.google.android.material.materialswitch.MaterialSwitch(ctx).apply {
+                    isChecked = colorKey in selectedColors
+                    setOnCheckedChangeListener { _, checked ->
+                        if (checked) selectedColors.add(colorKey) else selectedColors.remove(colorKey)
+                    }
+                }
+
+                row.addView(badge)
+                row.addView(label)
+                row.addView(toggle)
+                sheet.layoutColorChoices.addView(row)
+                checkboxes[colorKey] = toggle
+            }
+        }
+
+        populateChoices()
+
+        viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
+            var statusMsg = "AI Hub offline — connect to sync live color config."
+            try {
+                val req = AiServerClient.newRequest(ctx, "/api/reid/colors")
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val body = resp.body?.string().orEmpty()
+                        val json = org.json.JSONObject(body)
+                        val arr = json.optJSONArray("enabled_colors")
+                        if (arr != null) {
+                            selectedColors.clear()
+                            for (i in 0 until arr.length()) {
+                                selectedColors.add(arr.optString(i).lowercase(Locale.US))
+                            }
+                        }
+                        statusMsg = "${selectedColors.size} paint color(s) active • #10 reserved for unpainted bird."
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            withContext(Dispatchers.Main) {
+                if (dialog.isShowing) {
+                    sheet.tvColorReidStatus.text = statusMsg
+                    for ((key, sw) in checkboxes) {
+                        sw.isChecked = key in selectedColors
+                    }
+                }
+            }
+        }
+
+        sheet.btnCancelColorReid.setOnClickListener { dialog.dismiss() }
+        sheet.btnSaveColorReid.setOnClickListener {
+            val payload = org.json.JSONObject()
+                .put("enabled_colors", org.json.JSONArray(selectedColors.toList()))
+                .toString()
+            sheet.btnSaveColorReid.isEnabled = false
+            viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
+                var ok = false
+                try {
+                    val req = AiServerClient.newRequest(ctx, "/api/reid/colors") {
+                        post(payload.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
+                    }
+                    httpClient.newCall(req).execute().use { resp ->
+                        ok = resp.isSuccessful
+                    }
+                } catch (_: Exception) {
+                }
+                withContext(Dispatchers.Main) {
+                    if (dialog.isShowing) {
+                        sheet.btnSaveColorReid.isEnabled = true
+                        if (ok) {
+                            Toast.makeText(
+                                ctx,
+                                "Saved ${selectedColors.size} active paint color(s) on AI Hub",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            dialog.dismiss()
+                        } else {
+                            Toast.makeText(
+                                ctx,
+                                "Could not reach AI Hub. Make sure server is online.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                }
+            }
+        }
+
+        dialog.show()
     }
 
     override fun onDestroyView() {

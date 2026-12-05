@@ -20,6 +20,7 @@ from typing import Any, Iterable, Optional
 import numpy as np
 
 from . import appearance
+from .color_tag import DEFAULT_COLOR_SPECS, UNPAINTED_COLOR_KEY, UNPAINTED_SLOT_ID, normalize_color_key, slot_for_color
 from .storage import JsonStore, clamp
 
 
@@ -65,12 +66,18 @@ class IdentityRegistry:
                 if not isinstance(record, dict):
                     continue
                 vector = appearance.as_vector(record.get("signature"))
-                if vector is None:
+                if vector is None and not record.get("color_tag"):
                     continue
-                record["signature"] = {
-                    "vector": vector.tolist(),
-                    "quality": float(record.get("quality", 0.5)),
-                }
+                if vector is not None:
+                    record["signature"] = {
+                        "vector": vector.tolist(),
+                        "quality": float(record.get("quality", 0.5)),
+                    }
+                else:
+                    record["signature"] = {
+                        "vector": np.zeros(appearance.VECTOR_LENGTH, dtype=np.float32).tolist(),
+                        "quality": 0.0,
+                    }
                 record.setdefault("identity_id", identity_id)
                 record.setdefault("label", identity_id)
                 record.setdefault("verified", False)
@@ -184,20 +191,33 @@ class IdentityRegistry:
         signature: Optional[Any],
         timestamp: Optional[float] = None,
         *,
+        color_tag: Optional[str] = None,
+        color_confidence: float = 0.0,
         allow_create: bool = True,
     ) -> dict:
         """Map a tracker display ID to a persistent identity.
 
-        Returns a dict with ``identity_id``, ``decision``, ``confidence``,
-        ``verified`` and ``reliable``. ``identity_id`` may be ``None`` when
-        the crop is unusable and no binding exists.
+        When ``color_tag`` is present (a confirmed back-paint color or explicit
+        unpainted slot), resolution is deterministic by color across sessions and
+        restarts. Otherwise falls back to bound/appearance matching.
         """
         timestamp = float(timestamp if timestamp is not None else time.time())
         display_id = int(display_id)
         vector = appearance.as_vector(signature)
         quality = float(signature.get("quality", 0.0)) if isinstance(signature, dict) else 0.0
+        color_key = normalize_color_key(color_tag)
 
         with self._lock:
+            if color_key is not None:
+                return self._resolve_by_color(
+                    display_id,
+                    color_key,
+                    vector,
+                    quality,
+                    timestamp,
+                    color_confidence=float(color_confidence or 0.85),
+                )
+
             bound_id = self._bindings.get(display_id)
             if bound_id is not None and bound_id in self._data["identities"]:
                 return self._resolve_bound(display_id, bound_id, vector, quality, timestamp)
@@ -225,6 +245,80 @@ class IdentityRegistry:
             identity_id = self._create_identity(vector, timestamp, verified=False, label=None)
             self._bind(display_id, identity_id)
             return self._result(identity_id, "new_identity", 0.5)
+
+    def _resolve_by_color(
+        self,
+        display_id: int,
+        color_key: str,
+        vector: Optional[np.ndarray],
+        quality: float,
+        timestamp: float,
+        *,
+        color_confidence: float = 0.85,
+    ) -> dict:
+        existing_id = next(
+            (
+                iid
+                for iid, rec in self._data["identities"].items()
+                if rec.get("color_tag") == color_key
+            ),
+            None,
+        )
+        slot_id = slot_for_color(color_key) or UNPAINTED_SLOT_ID
+        if color_key == UNPAINTED_COLOR_KEY:
+            display_label = f"Unpainted #{slot_id}"
+        else:
+            spec_name = DEFAULT_COLOR_SPECS.get(color_key, {}).get("display_name", color_key.title())
+            display_label = f"{spec_name} #{slot_id}"
+
+        conf = clamp(float(color_confidence), 0.55, 0.99)
+        if existing_id is None:
+            identity_id = f"color_{color_key}"
+            if identity_id in self._data["identities"]:
+                identity_id = self._next_identity_id()
+            sig_vec = (
+                vector.tolist()
+                if vector is not None
+                else np.zeros(appearance.VECTOR_LENGTH, dtype=np.float32).tolist()
+            )
+            self._data["identities"][identity_id] = {
+                "identity_id": identity_id,
+                "label": display_label,
+                "color_tag": color_key,
+                "slot_id": slot_id,
+                "verified": True,
+                "auto_created": False,
+                "created_at": timestamp,
+                "last_seen": timestamp,
+                "sample_count": 1,
+                "confidence": conf,
+                "signature": {"vector": sig_vec, "quality": max(0.5, quality)},
+                "quality": max(0.5, quality),
+            }
+            self.save()
+            decision = "color_enrolled"
+        else:
+            identity_id = existing_id
+            record = self._data["identities"][identity_id]
+            record["label"] = display_label
+            record["slot_id"] = slot_id
+            record["verified"] = True
+            if vector is not None and quality >= self.min_quality:
+                old = appearance.as_vector(record.get("signature"))
+                if old is not None and float(np.sum(np.abs(old))) > 0.0:
+                    record["signature"]["vector"] = (0.90 * old + 0.10 * vector).astype(np.float32).tolist()
+                else:
+                    record["signature"] = {"vector": vector.tolist(), "quality": quality}
+            record["sample_count"] = int(record.get("sample_count", 0)) + 1
+            prev_conf = float(record.get("confidence", conf))
+            record["confidence"] = round(max(prev_conf, conf), 4)
+            record["last_seen"] = timestamp
+            self.save()
+            decision = "color_matched"
+
+        self._bind(display_id, identity_id)
+        self._display_decisions[display_id] = decision
+        return self._result(identity_id, decision, conf)
 
     def _resolve_bound(
         self,
@@ -373,6 +467,8 @@ class IdentityRegistry:
         return {
             "identity_id": identity_id,
             "label": record.get("label") if record else None,
+            "color_tag": record.get("color_tag") if record else None,
+            "slot_id": record.get("slot_id") if record else None,
             "decision": decision,
             "confidence": round(float(confidence), 4),
             "stored_confidence": round(stored_confidence, 4),

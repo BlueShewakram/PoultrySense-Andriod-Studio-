@@ -4,32 +4,29 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.example.poultrysense.data.models.BarnZone
 import com.example.poultrysense.data.models.ChickenSessionDetail
+import com.example.poultrysense.data.models.CombinedBatchSummary
 import com.example.poultrysense.data.models.DayBaseline
+import com.example.poultrysense.data.models.MonitoringDayGroup
 import com.example.poultrysense.data.models.ScanSession
-import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
-import kotlinx.coroutines.tasks.await
-import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.ValueEventListener
-import com.google.firebase.auth.FirebaseAuth
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONObject
 import java.io.IOException
-import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
-import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 object CheckupSessionManager {
 
@@ -54,6 +51,8 @@ object CheckupSessionManager {
     private const val KEY_ACTIVE_DAY_NUMBER = "key_active_day_number"
     private const val KEY_BATCH_COUNTER = "key_batch_counter"
     private const val KEY_PENDING_CONTINUE_BATCH_ID = "key_pending_continue_batch_id"
+    private const val KEY_PENDING_DELETED_IDS = "key_pending_deleted_ids"
+    private const val MAX_STORED_SESSIONS = 250
 
     data class BatchGroup(
         val batchId: String,
@@ -62,8 +61,10 @@ object CheckupSessionManager {
         val zoneName: String,
         val isCompleted: Boolean,
         val latestDayNumber: Int,
+        val latestDateKey: String,
         val latestVerdict: String,
-        val days: List<ScanSession>
+        val days: List<MonitoringDayGroup>,
+        val combinedSummary: CombinedBatchSummary
     )
 
     private fun getPrefs(context: Context): SharedPreferences {
@@ -85,7 +86,13 @@ object CheckupSessionManager {
 
     private val scanHttpClient = AiServerClient.sharedClient
 
-    private fun dispatchFirebaseScanCommand(action: String, barnName: String = "") {
+    private fun dispatchFirebaseScanCommand(
+        action: String,
+        barnName: String = "",
+        batchId: String = "",
+        dayNumber: Int = 1,
+        durationHours: Int = 4
+    ) {
         try {
             val data = mutableMapOf<String, Any>(
                 "action" to action,
@@ -93,6 +100,11 @@ object CheckupSessionManager {
             )
             if (barnName.isNotBlank()) {
                 data["barn_name"] = barnName
+            }
+            if (action == "scan_start" && batchId.isNotBlank()) {
+                data["batch_id"] = batchId
+                data["day_number"] = dayNumber
+                data["duration_hours"] = durationHours
             }
             FirebaseConfig.database()
                 .getReference("system_control")
@@ -107,12 +119,24 @@ object CheckupSessionManager {
      * the scan runs and sends one summary SMS when it receives /scan/stop.
      * Falls back to Firebase command queue if direct HTTP fails while remote.
      */
-    private fun notifyScanEvent(context: Context, path: String, payload: String?) {
+    private fun notifyScanEvent(
+        context: Context,
+        path: String,
+        payload: String?,
+        batchId: String = "",
+        dayNumber: Int = 1,
+        durationHours: Int = 4
+    ) {
         val action = if (path.contains("start")) "scan_start" else "scan_stop"
         try {
             val baseUrl = ServerPreferences.getBaseUrl(context)
             if (baseUrl.isBlank()) {
-                dispatchFirebaseScanCommand(action)
+                dispatchFirebaseScanCommand(
+                    action = action,
+                    batchId = batchId,
+                    dayNumber = dayNumber,
+                    durationHours = durationHours
+                )
                 return
             }
             val body = (payload ?: "{}")
@@ -120,17 +144,34 @@ object CheckupSessionManager {
             val request = AiServerClient.newRequest(context, path) { post(body) }
             scanHttpClient.newCall(request).enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
-                    dispatchFirebaseScanCommand(action)
+                    dispatchFirebaseScanCommand(
+                        action = action,
+                        batchId = batchId,
+                        dayNumber = dayNumber,
+                        durationHours = durationHours
+                    )
                 }
 
                 override fun onResponse(call: Call, response: Response) {
                     val ok = response.isSuccessful
                     response.close()
-                    if (!ok) dispatchFirebaseScanCommand(action)
+                    if (!ok) {
+                        dispatchFirebaseScanCommand(
+                            action = action,
+                            batchId = batchId,
+                            dayNumber = dayNumber,
+                            durationHours = durationHours
+                        )
+                    }
                 }
             })
         } catch (_: Exception) {
-            dispatchFirebaseScanCommand(action)
+            dispatchFirebaseScanCommand(
+                action = action,
+                batchId = batchId,
+                dayNumber = dayNumber,
+                durationHours = durationHours
+            )
         }
     }
 
@@ -204,7 +245,16 @@ object CheckupSessionManager {
         } else {
             createNewBatch(context)
         }
-        val effDay = dayNumber.coerceAtLeast(1)
+
+        // Resolve the actual Asia/Manila monitoring day for this batch so continuing on the
+        // same calendar day always stays within the active day instead of creating Day N+1.
+        val todayDateKey = MonitoringCalendar.currentManilaDateKey()
+        val existingBatch = getAllBatches(context).firstOrNull { it.batchId == effBatchId }
+        val effDay = if (existingBatch != null) {
+            MonitoringAggregator.resolveDayNumberForDate(existingBatch.days, todayDateKey)
+        } else {
+            dayNumber.coerceAtLeast(1)
+        }
         val durationHours = if (durationMinutes > 0) (durationMinutes / 60).coerceIn(1, 7) else 4
 
         getPrefs(context).edit()
@@ -224,10 +274,12 @@ object CheckupSessionManager {
             .put("day_number", effDay)
             .put("duration_hours", durationHours)
 
-        val prevBaselines = getAllBatches(context)
-            .firstOrNull { it.batchId == effBatchId }
+        // Only send baselines from PRIOR calendar days (not earlier sessions of today),
+        // so resuming on the same day doesn't compare today against itself.
+        val prevBaselines = existingBatch
             ?.days
-            ?.mapNotNull { it.dayBaseline?.takeIf { b -> b.sampleCount > 0 } }
+            ?.filter { it.dateKey != todayDateKey }
+            ?.mapNotNull { it.aggregatedBaseline?.takeIf { b -> b.sampleCount > 0 } }
             .orEmpty()
         if (prevBaselines.isNotEmpty()) {
             val count = prevBaselines.size.toDouble()
@@ -251,7 +303,14 @@ object CheckupSessionManager {
                     .put("last_day_active_pct", lastDay.walkPct + lastDay.peckPct)
             )
         }
-        notifyScanEvent(context, "/scan/start", startPayloadObj.toString())
+        notifyScanEvent(
+            context = context,
+            path = "/scan/start",
+            payload = startPayloadObj.toString(),
+            batchId = effBatchId,
+            dayNumber = effDay,
+            durationHours = durationHours
+        )
     }
 
     fun stopSession(
@@ -263,10 +322,14 @@ object CheckupSessionManager {
         chickenDetails: List<ChickenSessionDetail> = emptyList(),
         onComplete: ((ScanSession) -> Unit)? = null
     ) {
-        val prefs = getPrefs(context)
+        val appCtx = context.applicationContext
+        val prefs = getPrefs(appCtx)
         val wasActive = prefs.getBoolean(KEY_IS_ACTIVE, false)
+        if (!wasActive) return
 
-        val fallbackActive = FarmZoneManager.getActiveZone(context)
+        val savedStartTimeMillis = prefs.getLong(KEY_START_TIME, 0L)
+        val endTimeMillis = System.currentTimeMillis()
+        val fallbackActive = FarmZoneManager.getActiveZone(appCtx)
         val barnId = barnZone?.id ?: prefs.getString(KEY_ACTIVE_BARN_ID, fallbackActive.id) ?: fallbackActive.id
         val barnName = barnZone?.barnName ?: prefs.getString(KEY_ACTIVE_BARN_NAME, fallbackActive.barnName) ?: fallbackActive.barnName
         val zoneName = barnZone?.zoneName ?: prefs.getString(KEY_ACTIVE_ZONE_NAME, fallbackActive.zoneName) ?: fallbackActive.zoneName
@@ -276,156 +339,163 @@ object CheckupSessionManager {
         val durationMins = prefs.getInt(KEY_DURATION_MINS, 240)
         val durationHours = if (durationMins > 0) (durationMins / 60).coerceIn(1, 7) else 4
 
+        // Immediately clear active flag synchronously so duplicate stop triggers cannot record twice.
         prefs.edit()
             .putBoolean(KEY_IS_ACTIVE, false)
             .putLong(KEY_START_TIME, 0L)
             .apply()
 
-        if (wasActive) {
-            val payload = JSONObject().put("barn_name", barnName).toString()
-            val baseUrl = ServerPreferences.getBaseUrl(context)
+        val payload = JSONObject().put("barn_name", barnName).toString()
+        val baseUrl = ServerPreferences.getBaseUrl(appCtx)
 
-            if (baseUrl.isNotBlank()) {
-                val body = payload.toRequestBody("application/json; charset=utf-8".toMediaType())
-                val request = AiServerClient.newRequest(context, "/scan/stop") { post(body) }
-                scanHttpClient.newCall(request).enqueue(object : Callback {
-                    override fun onFailure(call: Call, e: IOException) {
-                        dispatchFirebaseScanCommand("scan_stop", barnName)
-                        // Fall back to app's local detections
-                        val session = recordCompletedSession(
-                            context = context,
-                            totalFlock = totalFlock,
-                            healthyCount = healthyCount,
-                            illCount = illCount,
-                            barnId = barnId,
-                            barnName = barnName,
-                            zoneName = zoneName,
-                            chickenDetails = chickenDetails,
-                            batchId = batchId,
-                            batchName = batchName,
-                            dayNumber = dayNumber,
-                            durationHours = durationHours
-                        )
-                        onComplete?.invoke(session)
-                    }
+        if (baseUrl.isNotBlank()) {
+            val body = payload.toRequestBody("application/json; charset=utf-8".toMediaType())
+            val request = AiServerClient.newRequest(appCtx, "/scan/stop") { post(body) }
+            scanHttpClient.newCall(request).enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    dispatchFirebaseScanCommand("scan_stop", barnName)
+                    val session = recordCompletedSession(
+                        context = appCtx,
+                        totalFlock = totalFlock,
+                        healthyCount = healthyCount,
+                        illCount = illCount,
+                        barnId = barnId,
+                        barnName = barnName,
+                        zoneName = zoneName,
+                        chickenDetails = chickenDetails,
+                        batchId = batchId,
+                        batchName = batchName,
+                        dayNumber = dayNumber,
+                        durationHours = durationHours,
+                        startTimeMillis = savedStartTimeMillis,
+                        endTimeMillis = endTimeMillis,
+                        targetDurationMinutes = durationMins
+                    )
+                    onComplete?.invoke(session)
+                }
 
-                    override fun onResponse(call: Call, response: Response) {
-                        var effTotal = totalFlock
-                        var effHealthy = healthyCount
-                        var effIll = illCount
-                        var effDetails = chickenDetails
-                        var effDurationSec = 0.0
-                        var effDayVerdict = ""
-                        var effBaseline: DayBaseline? = null
-                        var effVideoPath = ""
-                        var effVideoUrl = ""
+                override fun onResponse(call: Call, response: Response) {
+                    var effTotal = totalFlock
+                    var effHealthy = healthyCount
+                    var effIll = illCount
+                    var effDetails = chickenDetails
+                    var effDurationSec = 0.0
+                    var effDayVerdict = ""
+                    var effBaseline: DayBaseline? = null
+                    var effVideoPath = ""
+                    var effVideoUrl = ""
 
-                        try {
-                            if (response.isSuccessful) {
-                                val respBody = response.body?.string().orEmpty()
-                                if (respBody.isNotBlank()) {
-                                    val json = JSONObject(respBody)
-                                    val srvTotal = json.optInt("total", -1)
-                                    val srvIll = json.optInt("illCount", -1)
-                                    val srvWarnings = json.optInt("warnings", 0)
-                                    val srvAlerts = json.optInt("alerts", 0)
-                                    val srvHealthy = json.optInt("healthy", -1)
-                                    val effectiveIll = if (srvIll >= 0) srvIll else (srvWarnings + srvAlerts)
+                    try {
+                        if (response.isSuccessful) {
+                            val respBody = response.body?.string().orEmpty()
+                            if (respBody.isNotBlank()) {
+                                val json = JSONObject(respBody)
+                                val srvTotal = json.optInt("total", -1)
+                                val srvIll = json.optInt("illCount", -1)
+                                val srvWarnings = json.optInt("warnings", 0)
+                                val srvAlerts = json.optInt("alerts", 0)
+                                val srvHealthy = json.optInt("healthy", -1)
+                                val effectiveIll = if (srvIll >= 0) srvIll else (srvWarnings + srvAlerts)
 
-                                    effDurationSec = json.optDouble("duration_sec", 0.0)
-                                    effDayVerdict = json.optString("day_verdict", "")
-                                    effVideoPath = json.optString("video_path", "")
-                                    effVideoUrl = json.optString("video_url", "")
+                                effDurationSec = json.optDouble("duration_sec", 0.0)
+                                effDayVerdict = json.optString("day_verdict", "")
+                                effVideoPath = json.optString("video_path", "")
+                                effVideoUrl = json.optString("video_url", "")
 
-                                    val baseObj = json.optJSONObject("day_baseline")
-                                    if (baseObj != null) {
-                                        effBaseline = DayBaseline(
-                                            walkPct = baseObj.optDouble("walk_pct", 0.0),
-                                            peckPct = baseObj.optDouble("peck_pct", 0.0),
-                                            restPct = baseObj.optDouble("rest_pct", 0.0),
-                                            standPct = baseObj.optDouble("stand_pct", 0.0),
-                                            recumbentPct = baseObj.optDouble("recumbent_pct", 0.0),
-                                            avgMotion = baseObj.optDouble("avg_motion", 0.0),
-                                            dominantBehavior = baseObj.optString("dominant_behavior", "stand"),
-                                            dayVerdict = baseObj.optString("day_verdict", effDayVerdict.ifBlank { "Healthy" }),
-                                            verdictReason = baseObj.optString("verdict_reason", ""),
-                                            sampleCount = baseObj.optInt("sample_count", 0)
-                                        )
-                                    }
+                                val baseObj = json.optJSONObject("day_baseline")
+                                if (baseObj != null) {
+                                    effBaseline = DayBaseline(
+                                        walkPct = baseObj.optDouble("walk_pct", 0.0),
+                                        peckPct = baseObj.optDouble("peck_pct", 0.0),
+                                        restPct = baseObj.optDouble("rest_pct", 0.0),
+                                        standPct = baseObj.optDouble("stand_pct", 0.0),
+                                        recumbentPct = baseObj.optDouble("recumbent_pct", 0.0),
+                                        avgMotion = baseObj.optDouble("avg_motion", 0.0),
+                                        dominantBehavior = baseObj.optString("dominant_behavior", "stand"),
+                                        dayVerdict = baseObj.optString("day_verdict", effDayVerdict.ifBlank { "Healthy" }),
+                                        verdictReason = baseObj.optString("verdict_reason", ""),
+                                        sampleCount = baseObj.optInt("sample_count", 0)
+                                    )
+                                }
 
-                                    val srvArray = json.optJSONArray("chicken_details")
-                                    val srvDetails = mutableListOf<ChickenSessionDetail>()
-                                    if (srvArray != null) {
-                                        for (i in 0 until srvArray.length()) {
-                                            val item = srvArray.getJSONObject(i)
-                                            val cid = item.optInt("chicken_id", 0)
-                                            if (cid > 0) {
-                                                srvDetails.add(
-                                                    ChickenSessionDetail(
-                                                        chickenId = cid,
-                                                        anomalyScore = item.optInt("anomaly_score", 0),
-                                                        anomalyTier = item.optString("anomaly_tier", "Normal"),
-                                                        behavior = item.optString("behavior", ""),
-                                                        geminiSummary = item.optString("gemini_summary", "")
-                                                    )
+                                val srvArray = json.optJSONArray("chicken_details")
+                                val srvDetails = mutableListOf<ChickenSessionDetail>()
+                                if (srvArray != null) {
+                                    for (i in 0 until srvArray.length()) {
+                                        val item = srvArray.getJSONObject(i)
+                                        val cid = item.optInt("chicken_id", 0)
+                                        if (cid > 0) {
+                                            srvDetails.add(
+                                                ChickenSessionDetail(
+                                                    chickenId = cid,
+                                                    anomalyScore = item.optInt("anomaly_score", 0),
+                                                    anomalyTier = item.optString("anomaly_tier", "Normal"),
+                                                    behavior = item.optString("behavior", ""),
+                                                    geminiSummary = item.optString("gemini_summary", "")
                                                 )
-                                            }
+                                            )
                                         }
                                     }
+                                }
 
-                                    if (srvTotal >= 0) {
-                                        effTotal = srvTotal
-                                        effIll = effectiveIll
-                                        effHealthy = if (srvHealthy >= 0) srvHealthy else (effTotal - effIll).coerceAtLeast(0)
-                                    }
-                                    if (srvDetails.isNotEmpty()) {
-                                        effDetails = srvDetails
-                                    }
+                                if (srvTotal >= 0) {
+                                    effTotal = srvTotal
+                                    effIll = effectiveIll
+                                    effHealthy = if (srvHealthy >= 0) srvHealthy else (effTotal - effIll).coerceAtLeast(0)
+                                }
+                                if (srvDetails.isNotEmpty()) {
+                                    effDetails = srvDetails
                                 }
                             }
-                        } catch (_: Exception) {} finally {
-                            response.close()
                         }
-
-                        val session = recordCompletedSession(
-                            context = context,
-                            totalFlock = effTotal,
-                            healthyCount = effHealthy,
-                            illCount = effIll,
-                            barnId = barnId,
-                            barnName = barnName,
-                            zoneName = zoneName,
-                            chickenDetails = effDetails,
-                            batchId = batchId,
-                            batchName = batchName,
-                            dayNumber = dayNumber,
-                            durationHours = durationHours,
-                            durationSec = effDurationSec,
-                            dayVerdict = effDayVerdict,
-                            dayBaseline = effBaseline,
-                            videoPath = effVideoPath,
-                            videoUrl = effVideoUrl
-                        )
-                        onComplete?.invoke(session)
+                    } catch (_: Exception) {} finally {
+                        response.close()
                     }
-                })
-            } else {
-                val session = recordCompletedSession(
-                    context = context,
-                    totalFlock = totalFlock,
-                    healthyCount = healthyCount,
-                    illCount = illCount,
-                    barnId = barnId,
-                    barnName = barnName,
-                    zoneName = zoneName,
-                    chickenDetails = chickenDetails,
-                    batchId = batchId,
-                    batchName = batchName,
-                    dayNumber = dayNumber,
-                    durationHours = durationHours
-                )
-                onComplete?.invoke(session)
-            }
+
+                    val session = recordCompletedSession(
+                        context = appCtx,
+                        totalFlock = effTotal,
+                        healthyCount = effHealthy,
+                        illCount = effIll,
+                        barnId = barnId,
+                        barnName = barnName,
+                        zoneName = zoneName,
+                        chickenDetails = effDetails,
+                        batchId = batchId,
+                        batchName = batchName,
+                        dayNumber = dayNumber,
+                        durationHours = durationHours,
+                        durationSec = effDurationSec,
+                        dayVerdict = effDayVerdict,
+                        dayBaseline = effBaseline,
+                        videoPath = effVideoPath,
+                        videoUrl = effVideoUrl,
+                        startTimeMillis = savedStartTimeMillis,
+                        endTimeMillis = endTimeMillis,
+                        targetDurationMinutes = durationMins
+                    )
+                    onComplete?.invoke(session)
+                }
+            })
+        } else {
+            val session = recordCompletedSession(
+                context = appCtx,
+                totalFlock = totalFlock,
+                healthyCount = healthyCount,
+                illCount = illCount,
+                barnId = barnId,
+                barnName = barnName,
+                zoneName = zoneName,
+                chickenDetails = chickenDetails,
+                batchId = batchId,
+                batchName = batchName,
+                dayNumber = dayNumber,
+                durationHours = durationHours,
+                startTimeMillis = savedStartTimeMillis,
+                endTimeMillis = endTimeMillis,
+                targetDurationMinutes = durationMins
+            )
+            onComplete?.invoke(session)
         }
     }
 
@@ -446,7 +516,10 @@ object CheckupSessionManager {
         dayVerdict: String = "",
         dayBaseline: DayBaseline? = null,
         videoPath: String = "",
-        videoUrl: String = ""
+        videoUrl: String = "",
+        startTimeMillis: Long = 0L,
+        endTimeMillis: Long = System.currentTimeMillis(),
+        targetDurationMinutes: Int = 0
     ): ScanSession {
         val activeZone = FarmZoneManager.getActiveZone(context)
         val effectiveBarnId = barnId.ifBlank { activeZone.id }
@@ -455,29 +528,30 @@ object CheckupSessionManager {
 
         val prefs = getPrefs(context)
         val currentUid = activeUid().orEmpty()
-        val counter = prefs.getInt(KEY_SESSION_COUNTER, 0) + 1
-        val editor = prefs.edit().putInt(KEY_SESSION_COUNTER, counter)
-        if (currentUid.isNotEmpty()) {
-            editor.putString(KEY_LAST_UID, currentUid)
-        }
-        editor.apply()
+        var counter = prefs.getInt(KEY_SESSION_COUNTER, 0)
 
-        val cal = Calendar.getInstance()
-        val dateStr = SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(cal.time)
-        val timeStr = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(cal.time)
+        val safeEndMs = endTimeMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val safeStartMs = when {
+            startTimeMillis > 0L -> minOf(startTimeMillis, safeEndMs)
+            durationSec > 0.0 -> (safeEndMs - (durationSec * 1000.0).toLong()).coerceAtLeast(0L)
+            else -> safeEndMs
+        }
+
+        val effTargetMins = if (targetDurationMinutes > 0) targetDurationMinutes else durationHours.coerceIn(1, 7) * 60
+        val effDurationHours = if (effTargetMins > 0) (effTargetMins / 60).coerceIn(1, 7) else durationHours.coerceIn(1, 7)
 
         val flock = if (totalFlock > 0) totalFlock else 0
         val healthy = if (healthyCount > 0) healthyCount else (flock - illCount).coerceAtLeast(0)
         val ill = if (illCount >= 0) illCount else (flock - healthy).coerceAtLeast(0)
 
         val healthIndex = if (flock > 0) {
-            String.format(Locale.getDefault(), "%.1f%%", (healthy.toFloat() / flock.toFloat()) * 100f)
+            String.format(Locale.US, "%.1f%%", (healthy.toFloat() / flock.toFloat()) * 100f)
         } else {
             "--"
         }
 
-        val effBatchId = batchId.ifBlank { "batch_${cal.timeInMillis}_$counter" }
-        val effBatchName = batchName.ifBlank { "Batch #$counter" }
+        val effBatchId = batchId.ifBlank { "batch_${safeEndMs}_${counter + 1}" }
+        val effBatchName = batchName.ifBlank { "Batch #${counter + 1}" }
         val effVerdict = dayVerdict.ifBlank {
             dayBaseline?.dayVerdict?.takeIf { it.isNotBlank() }
                 ?: when {
@@ -486,59 +560,122 @@ object CheckupSessionManager {
                     else -> "No Birds Detected"
                 }
         }
-        val effBaseline = dayBaseline ?: DayBaseline(
-            dayVerdict = effVerdict
-        )
-
-        val newSession = ScanSession(
-            id = "session-$counter",
-            sessionNumber = "$effBatchName • Day $dayNumber",
-            date = dateStr,
-            time = timeStr,
-            status = effVerdict,
-            totalFlock = flock,
-            healthyCount = healthy,
-            illCount = ill,
-            healthIndex = healthIndex,
-            barnId = effectiveBarnId,
-            barnName = effectiveBarnName,
-            zoneName = effectiveZoneName,
-            chickenDetails = chickenDetails,
-            timestamp = cal.timeInMillis,
-            batchId = effBatchId,
-            batchName = effBatchName,
-            dayNumber = dayNumber.coerceAtLeast(1),
-            durationHours = durationHours.coerceIn(1, 7),
-            durationSec = durationSec,
-            dayVerdict = effVerdict,
-            dayBaseline = effBaseline,
-            videoPath = videoPath,
-            videoUrl = videoUrl,
-            isBatchCompleted = false
-        )
+        val effBaseline = dayBaseline ?: DayBaseline(dayVerdict = effVerdict)
 
         val currentList = getCompletedSessions(context).toMutableList()
-        currentList.add(0, newSession)
+        val existingBatchDays = MonitoringAggregator
+            .groupSessionsIntoBatches(currentList.filter { it.effectiveBatchId == effBatchId })
+            .firstOrNull()
+            ?.days
+            ?.toMutableList()
+            ?: mutableListOf()
 
-        val trimmed = if (currentList.size > 30) currentList.subList(0, 30) else currentList
-        val json = Gson().toJson(trimmed)
-        prefs.edit().putString(KEY_SESSION_HISTORY, json).apply()
+        // Split across Asia/Manila midnight boundaries if the recording crossed 00:00 PHT.
+        val segments = MonitoringCalendar.splitIntervalAcrossManilaDays(safeStartMs, safeEndMs)
+        val createdSessions = mutableListOf<ScanSession>()
 
-        // Sync to the signed-in farmer's cloud history so it can be restored on
-        // another device. Signed-out installs keep the session locally only.
+        for ((segIdx, segment) in segments.withIndex()) {
+            counter += 1
+            val segDateKey = segment.dateKey
+            val segDayNumber = if (existingBatchDays.isNotEmpty() || segIdx > 0) {
+                MonitoringAggregator.resolveDayNumberForDate(existingBatchDays, segDateKey)
+            } else {
+                dayNumber.coerceAtLeast(1)
+            }
+            val segSessionIndex = MonitoringAggregator.resolveNextSessionIndexForDate(existingBatchDays, segDateKey)
+
+            val segDurationSec = if (segments.size == 1) {
+                val measured = segment.durationSec
+                when {
+                    startTimeMillis > 0L && measured > 0.0 -> measured
+                    durationSec > 0.0 -> durationSec
+                    else -> measured
+                }
+            } else {
+                segment.durationSec
+            }
+
+            val startStr = MonitoringCalendar.formatTime(segment.startMillis)
+            val endStr = MonitoringCalendar.formatTime(segment.endMillis)
+            val dateStr = MonitoringCalendar.formatShortDate(segment.startMillis)
+
+            val newSession = ScanSession(
+                id = "session-$counter",
+                sessionNumber = "$effBatchName • Day $segDayNumber • Session $segSessionIndex",
+                date = dateStr,
+                time = endStr,
+                status = effVerdict,
+                totalFlock = flock,
+                healthyCount = healthy,
+                illCount = ill,
+                healthIndex = healthIndex,
+                barnId = effectiveBarnId,
+                barnName = effectiveBarnName,
+                zoneName = effectiveZoneName,
+                chickenDetails = chickenDetails,
+                timestamp = segment.endMillis,
+                batchId = effBatchId,
+                batchName = effBatchName,
+                dayNumber = segDayNumber,
+                durationHours = effDurationHours,
+                durationSec = segDurationSec,
+                dayVerdict = effVerdict,
+                dayBaseline = effBaseline,
+                videoPath = videoPath,
+                videoUrl = videoUrl,
+                isBatchCompleted = false,
+                dateKey = segDateKey,
+                sessionIndexInDay = segSessionIndex,
+                startTimeMillis = segment.startMillis,
+                endTimeMillis = segment.endMillis,
+                startTimeText = startStr,
+                endTimeText = endStr,
+                targetDurationMinutes = effTargetMins
+            )
+
+            createdSessions.add(newSession)
+            currentList.add(0, newSession)
+
+            // Update our in-loop batch day snapshot so subsequent midnight segments get sequential Day/Session numbers.
+            val updatedBatchGroup = MonitoringAggregator
+                .groupSessionsIntoBatches(currentList.filter { it.effectiveBatchId == effBatchId })
+                .firstOrNull()
+            if (updatedBatchGroup != null) {
+                existingBatchDays.clear()
+                existingBatchDays.addAll(updatedBatchGroup.days)
+            }
+        }
+
+        val trimmed = if (currentList.size > MAX_STORED_SESSIONS) {
+            currentList.subList(0, MAX_STORED_SESSIONS)
+        } else {
+            currentList
+        }
+
+        val editor = prefs.edit()
+            .putInt(KEY_SESSION_COUNTER, counter)
+            .putString(KEY_SESSION_HISTORY, Gson().toJson(trimmed))
+        if (currentUid.isNotEmpty()) {
+            editor.putString(KEY_LAST_UID, currentUid)
+        }
+        editor.apply()
+
+        // Sync every created session and the consolidated day/batch summary to Firebase RTDB.
         try {
             val uid = activeUid()
             if (!uid.isNullOrBlank()) {
-                FirebaseConfig.database()
+                val historyRef = FirebaseConfig.database()
                     .getReference("users")
                     .child(uid)
                     .child("scan_history")
-                    .child("session-$counter")
-                    .setValue(newSession)
+                for (session in createdSessions) {
+                    historyRef.child(session.id).setValue(session)
+                }
+                syncBatchStructureToCloud(context, effBatchId)
             }
         } catch (_: Exception) {}
 
-        return newSession
+        return createdSessions.last()
     }
 
     fun getCompletedSessions(context: Context): List<ScanSession> {
@@ -546,13 +683,12 @@ object CheckupSessionManager {
         val prefs = getPrefs(context)
         val savedUid = prefs.getString(KEY_LAST_UID, null)
 
-        // Fail closed: history is only ever shown for the account that wrote
-        // it. A missing saved UID (fresh install/upgrade) is not proof that the
-        // cached rows belong to the signed-in account, so purge them.
+        // Fail closed: history is only ever shown for the account that wrote it.
         if (currentUid.isEmpty() || savedUid != currentUid) {
             prefs.edit()
                 .remove(KEY_SESSION_HISTORY)
                 .remove(KEY_SESSION_COUNTER)
+                .remove(KEY_PENDING_DELETED_IDS)
                 .putString(KEY_LAST_UID, currentUid)
                 .apply()
             return emptyList()
@@ -564,9 +700,9 @@ object CheckupSessionManager {
                 val type = object : TypeToken<List<ScanSession>>() {}.type
                 val list: List<ScanSession>? = Gson().fromJson(json, type)
                 if (!list.isNullOrEmpty()) {
-                    // One-time cleanup of demo scans and old "Barn Alpha/Beta" labels.
+                    val deletedIds = getPendingDeletedIds(prefs)
                     val cleaned = list
-                        .filterNot { isLegacyDemoSession(it) }
+                        .filterNot { isLegacyDemoSession(it) || it.id in deletedIds }
                         .map { normalizeLegacySession(context, it) }
                     if (cleaned != list) {
                         prefs.edit()
@@ -578,16 +714,22 @@ object CheckupSessionManager {
             } catch (_: Exception) {}
         }
 
-        // No demo sessions: an empty history is the honest state until a real scan runs.
         return emptyList()
     }
 
-    /** Clears all local and cloud scan session records. */
-    fun clearAllSessions(context: Context) {
+    // ─── Single-Item, Day, Batch, and Full Deletion ───
+
+    fun deleteSession(context: Context, sessionId: String) {
+        if (sessionId.isBlank()) return
         val prefs = getPrefs(context)
+        val current = getCompletedSessions(context)
+        val target = current.firstOrNull { it.id == sessionId }
+        val updated = current.filterNot { it.id == sessionId }
+
+        val pendingDeleted = getPendingDeletedIds(prefs).toMutableSet().apply { add(sessionId) }
         prefs.edit()
-            .remove(KEY_SESSION_HISTORY)
-            .putInt(KEY_SESSION_COUNTER, 0)
+            .putString(KEY_SESSION_HISTORY, Gson().toJson(updated))
+            .putStringSet(KEY_PENDING_DELETED_IDS, pendingDeleted)
             .apply()
 
         try {
@@ -597,7 +739,97 @@ object CheckupSessionManager {
                     .getReference("users")
                     .child(uid)
                     .child("scan_history")
+                    .child(sessionId)
                     .removeValue()
+                    .addOnSuccessListener { clearPendingDeletedIds(context, setOf(sessionId)) }
+                if (target != null) {
+                    syncBatchStructureToCloud(context, target.effectiveBatchId)
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    fun deleteDay(context: Context, batchId: String, dateKey: String) {
+        if (batchId.isBlank() || dateKey.isBlank()) return
+        val prefs = getPrefs(context)
+        val current = getCompletedSessions(context)
+        val removedIds = current
+            .filter { it.effectiveBatchId == batchId && it.effectiveDateKey == dateKey }
+            .map { it.id }
+            .toSet()
+        val updated = current.filterNot { it.effectiveBatchId == batchId && it.effectiveDateKey == dateKey }
+
+        val pendingDeleted = getPendingDeletedIds(prefs).toMutableSet().apply { addAll(removedIds) }
+        prefs.edit()
+            .putString(KEY_SESSION_HISTORY, Gson().toJson(updated))
+            .putStringSet(KEY_PENDING_DELETED_IDS, pendingDeleted)
+            .apply()
+
+        try {
+            val uid = activeUid()
+            if (!uid.isNullOrBlank()) {
+                val userRef = FirebaseConfig.database().getReference("users").child(uid)
+                val historyRef = userRef.child("scan_history")
+                for (id in removedIds) {
+                    historyRef.child(id).removeValue()
+                        .addOnSuccessListener { clearPendingDeletedIds(context, setOf(id)) }
+                }
+                userRef.child("monitoring_batches").child(batchId).child("days").child(dateKey).removeValue()
+                syncBatchStructureToCloud(context, batchId)
+            }
+        } catch (_: Exception) {}
+    }
+
+    fun deleteBatch(context: Context, batchId: String) {
+        if (batchId.isBlank()) return
+        val prefs = getPrefs(context)
+        val current = getCompletedSessions(context)
+        val removedIds = current
+            .filter { it.effectiveBatchId == batchId }
+            .map { it.id }
+            .toSet()
+        val updated = current.filterNot { it.effectiveBatchId == batchId }
+
+        val pendingDeleted = getPendingDeletedIds(prefs).toMutableSet().apply { addAll(removedIds) }
+        val editor = prefs.edit()
+            .putString(KEY_SESSION_HISTORY, Gson().toJson(updated))
+            .putStringSet(KEY_PENDING_DELETED_IDS, pendingDeleted)
+        if (!isSessionActive(context) && getActiveBatchId(context) == batchId) {
+            editor.remove(KEY_ACTIVE_BATCH_ID)
+                .remove(KEY_ACTIVE_BATCH_NAME)
+                .remove(KEY_ACTIVE_DAY_NUMBER)
+        }
+        editor.apply()
+
+        try {
+            val uid = activeUid()
+            if (!uid.isNullOrBlank()) {
+                val userRef = FirebaseConfig.database().getReference("users").child(uid)
+                val historyRef = userRef.child("scan_history")
+                for (id in removedIds) {
+                    historyRef.child(id).removeValue()
+                        .addOnSuccessListener { clearPendingDeletedIds(context, setOf(id)) }
+                }
+                userRef.child("monitoring_batches").child(batchId).removeValue()
+            }
+        } catch (_: Exception) {}
+    }
+
+    /** Clears all local and cloud scan session records. */
+    fun clearAllSessions(context: Context) {
+        val prefs = getPrefs(context)
+        prefs.edit()
+            .remove(KEY_SESSION_HISTORY)
+            .remove(KEY_PENDING_DELETED_IDS)
+            .putInt(KEY_SESSION_COUNTER, 0)
+            .apply()
+
+        try {
+            val uid = activeUid()
+            if (!uid.isNullOrBlank()) {
+                val userRef = FirebaseConfig.database().getReference("users").child(uid)
+                userRef.child("scan_history").removeValue()
+                userRef.child("monitoring_batches").removeValue()
             }
         } catch (_: Exception) {}
     }
@@ -609,10 +841,6 @@ object CheckupSessionManager {
     fun clearSessionData(context: Context) {
         if (isSessionActive(context)) {
             try {
-                // Stop the edge server without recording a session. This runs
-                // during logout/account switch, when the next account's UID may
-                // already be active, so recording here could leak the previous
-                // account's run into the new account's history.
                 val barnName = getPrefs(context).getString(KEY_ACTIVE_BARN_NAME, "").orEmpty()
                 val payload = JSONObject().put("barn_name", barnName).toString()
                 notifyScanEvent(context, "/scan/stop", payload)
@@ -629,6 +857,12 @@ object CheckupSessionManager {
             .remove(KEY_ACTIVE_BARN_ID)
             .remove(KEY_ACTIVE_BARN_NAME)
             .remove(KEY_ACTIVE_ZONE_NAME)
+            .remove(KEY_ACTIVE_BATCH_ID)
+            .remove(KEY_ACTIVE_BATCH_NAME)
+            .remove(KEY_ACTIVE_DAY_NUMBER)
+            .remove(KEY_BATCH_COUNTER)
+            .remove(KEY_PENDING_CONTINUE_BATCH_ID)
+            .remove(KEY_PENDING_DELETED_IDS)
             .remove(KEY_SCHEDULE_ENABLED)
             .remove(KEY_SCHEDULE_HOUR)
             .remove(KEY_SCHEDULE_MINUTE)
@@ -636,6 +870,77 @@ object CheckupSessionManager {
             .remove(KEY_SCHEDULE_REPEAT)
             .remove(KEY_SCHEDULE_DATE_MILLIS)
             .apply()
+    }
+
+    private fun getPendingDeletedIds(prefs: SharedPreferences): Set<String> {
+        return prefs.getStringSet(KEY_PENDING_DELETED_IDS, emptySet())?.toSet() ?: emptySet()
+    }
+
+    private fun clearPendingDeletedIds(context: Context, idsToClear: Set<String>) {
+        if (idsToClear.isEmpty()) return
+        val prefs = getPrefs(context)
+        val remaining = getPendingDeletedIds(prefs) - idsToClear
+        prefs.edit().putStringSet(KEY_PENDING_DELETED_IDS, remaining).apply()
+    }
+
+    /**
+     * Writes the organized per-batch -> per-day -> per-session structure and cumulative
+     * summary to `users/{uid}/monitoring_batches/{batchId}` so Firebase stays consistent
+     * with zero duplicate day entries.
+     */
+    private fun syncBatchStructureToCloud(context: Context, batchId: String) {
+        if (batchId.isBlank()) return
+        val uid = activeUid() ?: return
+        val batchRef = FirebaseConfig.database()
+            .getReference("users")
+            .child(uid)
+            .child("monitoring_batches")
+            .child(batchId)
+
+        val batch = getAllBatches(context).firstOrNull { it.batchId == batchId }
+        if (batch == null || batch.days.isEmpty()) {
+            batchRef.removeValue()
+            return
+        }
+
+        val daysMap = mutableMapOf<String, Any>()
+        for (day in batch.days) {
+            val sessionsMap = mutableMapOf<String, Any>()
+            for (session in day.sessions) {
+                sessionsMap[session.id] = session
+            }
+            val dayPayload = mutableMapOf<String, Any>(
+                "dayNumber" to day.dayNumber,
+                "dateKey" to day.dateKey,
+                "displayDate" to day.displayDate,
+                "totalRecordedSec" to day.totalRecordedSec,
+                "dailyTargetMinutes" to day.dailyTargetMinutes,
+                "sessionCount" to day.sessions.size,
+                "totalFlockObserved" to day.totalFlockObserved,
+                "healthyCount" to day.healthyCount,
+                "flaggedCount" to day.flaggedCount,
+                "healthIndex" to day.healthIndex,
+                "dayVerdict" to day.dayVerdict,
+                "verdictReason" to day.verdictReason,
+                "sessions" to sessionsMap
+            )
+            day.aggregatedBaseline?.let { dayPayload["aggregatedBaseline"] = it }
+            daysMap[day.dateKey] = dayPayload
+        }
+
+        val batchPayload = mapOf(
+            "batchId" to batch.batchId,
+            "batchName" to batch.batchName,
+            "barnName" to batch.barnName,
+            "zoneName" to batch.zoneName,
+            "isCompleted" to batch.isCompleted,
+            "latestDayNumber" to batch.latestDayNumber,
+            "latestDateKey" to batch.latestDateKey,
+            "latestVerdict" to batch.latestVerdict,
+            "combined_summary" to batch.combinedSummary,
+            "days" to daysMap
+        )
+        batchRef.setValue(batchPayload)
     }
 
     private fun isLegacyDemoSession(session: ScanSession): Boolean {
@@ -668,15 +973,15 @@ object CheckupSessionManager {
         val prefs = getPrefs(context)
         val savedUid = prefs.getString(KEY_LAST_UID, null)
         if (savedUid != uid) {
-            // Account switched, or local rows predate per-account tagging.
-            // Never merge another account's cached sessions into this one.
             prefs.edit()
                 .remove(KEY_SESSION_HISTORY)
                 .remove(KEY_SESSION_COUNTER)
+                .remove(KEY_PENDING_DELETED_IDS)
                 .putString(KEY_LAST_UID, uid)
                 .apply()
         }
 
+        val pendingDeleted = getPendingDeletedIds(prefs)
         val snapshot = try {
             withTimeoutOrNull(8_000L) {
                 suspendCancellableCoroutine<DataSnapshot> { cont ->
@@ -706,8 +1011,24 @@ object CheckupSessionManager {
         }
 
         if (!snapshot.exists()) {
-            // Cloud has 0 sessions for this user. Return only sessions verified for this user.
+            clearPendingDeletedIds(context, pendingDeleted)
             return getCompletedSessions(context)
+        }
+
+        // Retry deleting any sessions that were queued for deletion offline.
+        val cloudKeys = snapshot.children.mapNotNull { it.key }.toSet()
+        val stillInCloudToDelete = pendingDeleted.intersect(cloudKeys)
+        if (stillInCloudToDelete.isNotEmpty()) {
+            try {
+                val historyRef = FirebaseConfig.database().getReference("users").child(uid).child("scan_history")
+                for (delId in stillInCloudToDelete) {
+                    historyRef.child(delId).removeValue()
+                }
+            } catch (_: Exception) {}
+        }
+        val alreadyGone = pendingDeleted - cloudKeys
+        if (alreadyGone.isNotEmpty()) {
+            clearPendingDeletedIds(context, alreadyGone)
         }
 
         val cloud = snapshot.children.mapNotNull { child ->
@@ -716,17 +1037,18 @@ object CheckupSessionManager {
             } catch (_: Exception) {
                 null
             }
-        }.filterNot { isLegacyDemoSession(it) }
+        }
+            .filterNot { isLegacyDemoSession(it) || it.id in pendingDeleted }
             .map { normalizeLegacySession(context, it) }
 
         val local = getCompletedSessions(context)
 
         val merged = (cloud + local)
-            .filterNot { isLegacyDemoSession(it) }
+            .filterNot { isLegacyDemoSession(it) || it.id in pendingDeleted }
             .associateBy { it.id }
             .values
-            .sortedByDescending { sessionCounter(it) }
-            .take(30)
+            .sortedByDescending { maxOf(it.effectiveEndTimeMillis, it.timestamp, sessionCounter(it)) }
+            .take(MAX_STORED_SESSIONS)
 
         val highestCounter = merged.maxOfOrNull { sessionCounter(it) }?.toInt() ?: 0
         prefs.edit()
@@ -752,7 +1074,7 @@ object CheckupSessionManager {
         val prefs = getPrefs(context)
         if (!prefs.getBoolean(KEY_IS_ACTIVE, false)) return 0L
         val duration = prefs.getInt(KEY_DURATION_MINS, 30)
-        if (duration == 0) return -1L // Continuous
+        if (duration == 0) return -1L
         val startTime = prefs.getLong(KEY_START_TIME, 0L)
         val elapsedSec = (System.currentTimeMillis() - startTime) / 1000L
         val totalSec = duration * 60L
@@ -831,40 +1153,57 @@ object CheckupSessionManager {
     fun getAllBatches(context: Context): List<BatchGroup> {
         val sessions = getCompletedSessions(context)
         if (sessions.isEmpty()) return emptyList()
-
-        return sessions.groupBy { it.effectiveBatchId }
-            .map { (batchId, group) ->
-                val sortedDays = group.sortedWith(compareBy<ScanSession> { it.dayNumber }.thenBy { it.timestamp })
-                val latest = sortedDays.last()
-                val completed = sortedDays.any { it.isBatchCompleted }
-                BatchGroup(
-                    batchId = batchId,
-                    batchName = latest.effectiveBatchName,
-                    barnName = latest.barnName.ifBlank { "Main Barn" },
-                    zoneName = latest.zoneName.ifBlank { "Zone 1" },
-                    isCompleted = completed,
-                    latestDayNumber = latest.dayNumber.coerceAtLeast(sortedDays.size),
-                    latestVerdict = latest.effectiveDayVerdict,
-                    days = sortedDays
-                )
-            }
-            .sortedByDescending { it.days.maxOfOrNull { d -> d.timestamp } ?: 0L }
+        return MonitoringAggregator.groupSessionsIntoBatches(sessions).map { data ->
+            BatchGroup(
+                batchId = data.batchId,
+                batchName = data.batchName,
+                barnName = data.barnName,
+                zoneName = data.zoneName,
+                isCompleted = data.isCompleted,
+                latestDayNumber = data.latestDayNumber,
+                latestDateKey = data.latestDateKey,
+                latestVerdict = data.latestVerdict,
+                days = data.days,
+                combinedSummary = data.combinedSummary
+            )
+        }
     }
 
     fun getActiveBatches(context: Context): List<BatchGroup> {
         return getAllBatches(context).filter { !it.isCompleted }
     }
 
-    fun wasLastDayScannedToday(context: Context, batchId: String): Boolean {
+    fun isBatchActiveToday(context: Context, batchId: String): Boolean {
         val batch = getAllBatches(context).firstOrNull { it.batchId == batchId } ?: return false
-        val lastDay = batch.days.lastOrNull() ?: return false
-        val todayStr = SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Calendar.getInstance().time)
-        return lastDay.date.equals(todayStr, ignoreCase = true)
+        val todayKey = MonitoringCalendar.currentManilaDateKey()
+        return MonitoringAggregator.hasDayForDate(batch.days, todayKey)
     }
 
+    fun wasLastDayScannedToday(context: Context, batchId: String): Boolean {
+        return isBatchActiveToday(context, batchId)
+    }
+
+    fun getTodayDayGroup(context: Context, batchId: String): MonitoringDayGroup? {
+        val batch = getAllBatches(context).firstOrNull { it.batchId == batchId } ?: return null
+        val todayKey = MonitoringCalendar.currentManilaDateKey()
+        return batch.days.firstOrNull { it.dateKey == todayKey }
+    }
+
+    /**
+     * Returns the monitoring day number for the current Asia/Manila calendar date:
+     * - If today already has sessions under this batch, returns that same dayNumber (e.g. Day 1).
+     * - Only advances to Day N+1 once a new Asia/Manila calendar day has begun.
+     */
     fun getNextDayForBatch(context: Context, batchId: String): Int {
         val batch = getAllBatches(context).firstOrNull { it.batchId == batchId } ?: return 1
-        return (batch.latestDayNumber + 1).coerceAtLeast(1)
+        val todayKey = MonitoringCalendar.currentManilaDateKey()
+        return MonitoringAggregator.resolveDayNumberForDate(batch.days, todayKey)
+    }
+
+    fun getNextSessionIndexForToday(context: Context, batchId: String): Int {
+        val batch = getAllBatches(context).firstOrNull { it.batchId == batchId } ?: return 1
+        val todayKey = MonitoringCalendar.currentManilaDateKey()
+        return MonitoringAggregator.resolveNextSessionIndexForDate(batch.days, todayKey)
     }
 
     fun markBatchCompleted(context: Context, batchId: String) {
@@ -892,14 +1231,14 @@ object CheckupSessionManager {
                         historyRef.child(s.id).updateChildren(mapOf("batchCompleted" to true, "isBatchCompleted" to true))
                     }
                 }
+                syncBatchStructureToCloud(context, batchId)
             }
         } catch (_: Exception) {}
     }
 
     /**
-     * Inserts a realistic Day 1 baseline record so the user can test
-     * "Continue Day 2", "Scan Monitoring -> Continue Previous Batch", and "Done Monitoring"
-     * even when no live chickens are in front of the camera.
+     * Inserts a realistic Day 1 baseline record backdated to yesterday (Asia/Manila) so the user
+     * can test multi-day continuation ("Continue Day 2") and same-day multi-session resumption.
      */
     fun seedTestBatch(context: Context): ScanSession {
         val activeZone = FarmZoneManager.getActiveZone(context)
@@ -915,7 +1254,18 @@ object CheckupSessionManager {
             dayVerdict = "Healthy",
             sampleCount = 1440
         )
-        val session = recordCompletedSession(
+
+        val endCal = Calendar.getInstance(MonitoringCalendar.MANILA_TZ, Locale.US).apply {
+            add(Calendar.DAY_OF_YEAR, -1)
+            set(Calendar.HOUR_OF_DAY, 14)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val startMs = endCal.timeInMillis - (5L * 3600L * 1000L)
+        val endMs = endCal.timeInMillis
+
+        return recordCompletedSession(
             context = context,
             totalFlock = 6,
             healthyCount = 6,
@@ -929,18 +1279,10 @@ object CheckupSessionManager {
             durationHours = 5,
             durationSec = 18000.0,
             dayVerdict = "Healthy",
-            dayBaseline = baseline
+            dayBaseline = baseline,
+            startTimeMillis = startMs,
+            endTimeMillis = endMs,
+            targetDurationMinutes = 300
         )
-
-        // Backdate Test Batch Day 1 to yesterday so continuing to Day 2 today shows realistic multi-day dates
-        val yesterdayCal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
-        val yesterdayDate = SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(yesterdayCal.time)
-        val backdated = session.copy(
-            date = yesterdayDate,
-            timestamp = yesterdayCal.timeInMillis
-        )
-        val updatedList = getCompletedSessions(context).map { if (it.id == session.id) backdated else it }
-        getPrefs(context).edit().putString(KEY_SESSION_HISTORY, Gson().toJson(updatedList)).apply()
-        return backdated
     }
 }

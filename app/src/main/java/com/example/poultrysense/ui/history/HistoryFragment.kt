@@ -4,12 +4,15 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.example.poultrysense.R
 import com.example.poultrysense.data.CheckupSessionManager
 import com.example.poultrysense.data.FarmZoneManager
+import com.example.poultrysense.data.MonitoringCalendar
+import com.example.poultrysense.data.models.MonitoringDayGroup
 import com.example.poultrysense.data.models.ScanSession
 import com.example.poultrysense.databinding.DialogConfirmActionBinding
 import com.example.poultrysense.databinding.FragmentHistoryBinding
@@ -45,9 +48,10 @@ class HistoryFragment : Fragment() {
             onContinueBatch = { batch ->
                 val ctx = context ?: return@HistoryAdapter
                 if (CheckupSessionManager.isSessionActive(ctx)) {
+                    val targetDay = CheckupSessionManager.getNextDayForBatch(ctx, batch.batchId)
                     android.widget.Toast.makeText(
                         ctx,
-                        "A scan is already running on the Monitor tab. Stop it first before starting Day ${batch.latestDayNumber + 1}.",
+                        "A scan is already running on the Monitor tab. Stop it first before continuing Day $targetDay.",
                         android.widget.Toast.LENGTH_LONG
                     ).show()
                     return@HistoryAdapter
@@ -61,10 +65,10 @@ class HistoryFragment : Fragment() {
                 val sheet = DialogConfirmActionBinding.inflate(layoutInflater)
                 dialog.setContentView(sheet.root)
                 sheet.tvConfirmTitle.text = "Finish ${batch.batchName}?"
-                sheet.tvConfirmSubtitle.text = "${batch.days.size} day(s) recorded • ${batch.barnName}"
+                sheet.tvConfirmSubtitle.text = "${batch.days.size} day(s) • ${batch.combinedSummary.totalSessions} session(s) • ${batch.barnName}"
                 sheet.tvConfirmMessage.text =
-                    "Once marked done, you won't be able to add more days to this batch, " +
-                        "but all daily baselines and recorded videos will stay saved in History."
+                    "Once marked done, you won't be able to add more sessions or days to this batch, " +
+                        "but all daily summaries and recorded videos will stay saved in History."
                 sheet.cardConfirmWarning.visibility = View.GONE
                 sheet.btnConfirmNegative.text = "Cancel"
                 sheet.btnConfirmPositive.text = "Done Monitoring"
@@ -76,6 +80,35 @@ class HistoryFragment : Fragment() {
                     android.widget.Toast.makeText(ctx, "${batch.batchName} marked completed", android.widget.Toast.LENGTH_SHORT).show()
                 }
                 dialog.show()
+            },
+            onLongPressBatch = { batch ->
+                showDeleteConfirmation(
+                    title = "Delete ${batch.batchName}?",
+                    subtitle = "${batch.days.size} day(s) • ${batch.combinedSummary.totalSessions} session(s) • ${batch.barnName}",
+                    toastMessage = "${batch.batchName} deleted"
+                ) { ctx ->
+                    CheckupSessionManager.deleteBatch(ctx, batch.batchId)
+                }
+            },
+            onLongPressDay = { batch, day ->
+                showDeleteConfirmation(
+                    title = "Delete Day ${day.dayNumber}?",
+                    subtitle = "${batch.batchName} • ${day.displayDate} (${day.sessions.size} session(s))",
+                    toastMessage = "Day ${day.dayNumber} deleted"
+                ) { ctx ->
+                    CheckupSessionManager.deleteDay(ctx, batch.batchId, day.dateKey)
+                }
+            },
+            onLongPressSession = { batch, day, session ->
+                val idx = session.sessionIndexInDay.coerceAtLeast(1)
+                val durStr = MonitoringCalendar.formatDuration(session.effectiveDurationSec)
+                showDeleteConfirmation(
+                    title = "Delete Session $idx?",
+                    subtitle = "${batch.batchName} • Day ${day.dayNumber} • $durStr",
+                    toastMessage = "Session $idx deleted"
+                ) { ctx ->
+                    CheckupSessionManager.deleteSession(ctx, session.id)
+                }
             }
         )
 
@@ -115,14 +148,14 @@ class HistoryFragment : Fragment() {
             val sheet = DialogConfirmActionBinding.inflate(layoutInflater)
             dialog.setContentView(sheet.root)
             sheet.tvConfirmTitle.text = "Clear All Scan History?"
-            sheet.tvConfirmSubtitle.text = "${allBatches.size} batch(es) • ${allSessions.size} day record(s)"
+            sheet.tvConfirmSubtitle.text = "${allBatches.size} batch(es) • ${allSessions.size} session(s)"
             sheet.tvConfirmMessage.text =
-                "This will permanently remove all saved batches and daily baselines from your phone and cloud history."
+                "This will permanently remove all saved batches, monitoring days, and sessions from your phone and cloud history."
             sheet.cardConfirmWarning.visibility = View.VISIBLE
             sheet.tvConfirmWarning.text = "This action cannot be undone."
             sheet.btnConfirmNegative.text = "Cancel"
             sheet.btnConfirmPositive.text = "Clear All"
-            sheet.btnConfirmPositive.backgroundTintList = androidx.core.content.ContextCompat.getColorStateList(ctx, R.color.critical)
+            sheet.btnConfirmPositive.backgroundTintList = ContextCompat.getColorStateList(ctx, R.color.critical)
             sheet.btnConfirmNegative.setOnClickListener { dialog.dismiss() }
             sheet.btnConfirmPositive.setOnClickListener {
                 dialog.dismiss()
@@ -134,6 +167,34 @@ class HistoryFragment : Fragment() {
         }
 
         refreshAndLoad()
+    }
+
+    private fun showDeleteConfirmation(
+        title: String,
+        subtitle: String,
+        toastMessage: String,
+        onConfirmDelete: (android.content.Context) -> Unit
+    ) {
+        val ctx = context ?: return
+        val dialog = BottomSheetDialog(ctx)
+        val sheet = DialogConfirmActionBinding.inflate(layoutInflater)
+        dialog.setContentView(sheet.root)
+        sheet.tvConfirmTitle.text = title
+        sheet.tvConfirmSubtitle.text = subtitle
+        sheet.tvConfirmMessage.text = "Do you want to delete this?"
+        sheet.cardConfirmWarning.visibility = View.VISIBLE
+        sheet.tvConfirmWarning.text = "This item will be permanently removed from your History and cloud sync."
+        sheet.btnConfirmNegative.text = "No"
+        sheet.btnConfirmPositive.text = "Yes"
+        sheet.btnConfirmPositive.backgroundTintList = ContextCompat.getColorStateList(ctx, R.color.critical)
+        sheet.btnConfirmNegative.setOnClickListener { dialog.dismiss() }
+        sheet.btnConfirmPositive.setOnClickListener {
+            dialog.dismiss()
+            onConfirmDelete(ctx)
+            loadSessions()
+            android.widget.Toast.makeText(ctx, toastMessage, android.widget.Toast.LENGTH_SHORT).show()
+        }
+        dialog.show()
     }
 
     private fun setupFilterChips() {

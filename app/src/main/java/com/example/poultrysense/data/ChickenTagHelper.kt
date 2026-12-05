@@ -3,7 +3,7 @@ package com.example.poultrysense.data
 import kotlin.math.abs
 
 /**
- * Model representing a physical color tag (leg band / wing band) placed on a chicken.
+ * Model representing a physical color marker (back paint #1..#9 or unpainted #10) on a chicken.
  */
 data class ChickenTagInfo(
     val tagNumber: Int,
@@ -20,13 +20,14 @@ data class ChickenTagInfo(
 )
 
 /**
- * Helper providing consistent, deterministic, bright physical tag color assignments
- * for all chickens in the flock.
- *
- * Farmers use simple, bright, distinguishable physical leg bands so chickens can be
- * instantly identified across the barn.
+ * Helper providing deterministic color-to-ID mappings for up to 10 monitored chickens:
+ * slots #1..#9 correspond to 9 distinct back-paint colors, and slot #10 represents
+ * the single unpainted chicken.
  */
 object ChickenTagHelper {
+
+    const val MAX_FLOCK_SLOTS = 10
+    const val UNPAINTED_SLOT = 10
 
     private data class TagColorDef(
         val name: String,
@@ -38,7 +39,7 @@ object ChickenTagHelper {
         val emoji: String
     )
 
-    // 8 Bright, High-Contrast, Industry-Standard Poultry Tag Colors
+    // 9 High-Contrast Back-Paint Colors (#1..#9) + #10 Unpainted
     private val PALETTE = listOf(
         TagColorDef(
             name = "Red",
@@ -111,17 +112,35 @@ object ChickenTagHelper {
             chipBorderHex = "#A5F3FC",
             chipTextHex = "#0E7490",
             emoji = "🔷"
+        ),
+        TagColorDef(
+            name = "Black",
+            colorHex = "#1E293B",
+            textColorHex = "#FFFFFF",
+            chipBgHex = "#F1F5F9",
+            chipBorderHex = "#CBD5E1",
+            chipTextHex = "#0F172A",
+            emoji = "⚫"
+        ),
+        TagColorDef(
+            name = "Unpainted",
+            colorHex = "#64748B",
+            textColorHex = "#FFFFFF",
+            chipBgHex = "#F8FAFC",
+            chipBorderHex = "#E2E8F0",
+            chipTextHex = "#475569",
+            emoji = "⚪"
         )
     )
 
     /**
-     * Deterministically maps a chicken ID number to its bright tag color.
-     * Guaranteed consistent: Chicken #1 is always Red #1, Chicken #2 is always Blue #2, etc.
+     * Deterministically maps a chicken ID number to its paint color / unpainted tag.
      */
     fun getTagInfo(chickenNumber: Int): ChickenTagInfo {
         val safeNumber = if (chickenNumber <= 0) 1 else chickenNumber
         val index = (abs(safeNumber - 1)) % PALETTE.size
         val colorDef = PALETTE[index]
+        val isUnpainted = colorDef.name.equals("Unpainted", ignoreCase = true)
 
         return ChickenTagInfo(
             tagNumber = safeNumber,
@@ -133,33 +152,53 @@ object ChickenTagHelper {
             chipTextHex = colorDef.chipTextHex,
             emoji = colorDef.emoji,
             shortLabel = "${colorDef.name.uppercase()} #$safeNumber",
-            displayLabel = "${colorDef.emoji} ${colorDef.name} Tag #$safeNumber",
-            physicalDescription = "Bright ${colorDef.name} Leg Band #$safeNumber"
+            displayLabel = if (isUnpainted) {
+                "${colorDef.emoji} Unpainted #$safeNumber"
+            } else {
+                "${colorDef.emoji} ${colorDef.name} Paint #$safeNumber"
+            },
+            physicalDescription = if (isUnpainted) {
+                "Unpainted Natural Bird #$safeNumber"
+            } else {
+                "Bright ${colorDef.name} Back Paint #$safeNumber"
+            }
         )
     }
 
     /**
-     * Resolves tag info from a string ID or null if unparseable.
+     * Resolves tag info directly from a detected paint color name (e.g. "red", "blue", "black", "unpainted").
+     */
+    fun getTagByColorName(colorName: String?): ChickenTagInfo? {
+        if (colorName.isNullOrBlank()) return null
+        val idx = PALETTE.indexOfFirst { it.name.equals(colorName.trim(), ignoreCase = true) }
+        if (idx < 0) return null
+        return getTagInfo(idx + 1)
+    }
+
+    /**
+     * Resolves tag info from a string ID or color-keyed identity ID (e.g., "color_blue" -> #2 Blue).
      */
     fun getTagInfo(chickenIdStr: String?): ChickenTagInfo? {
         if (chickenIdStr.isNullOrBlank()) return null
+        if (chickenIdStr.startsWith("color_", ignoreCase = true)) {
+            val colorKey = chickenIdStr.removePrefix("color_")
+            getTagByColorName(colorKey)?.let { return it }
+        }
         val digits = chickenIdStr.filter { it.isDigit() }
-        val num = digits.toIntOrNull() ?: (abs(chickenIdStr.hashCode()) % 8 + 1)
+        val num = digits.toIntOrNull() ?: (abs(chickenIdStr.hashCode()) % PALETTE.size + 1)
         return getTagInfo(num)
     }
 
     /**
-     * Resolves chicken tag information from alert fields, extracting from chickenId,
-     * or parsing from the title / description if not directly provided.
+     * Resolves chicken tag information from alert fields.
      */
     fun resolveTag(chickenId: String?, title: String? = null, description: String? = null): ChickenTagInfo? {
         if (!chickenId.isNullOrBlank()) {
             return getTagInfo(chickenId)
         }
 
-        // Try extracting from title or description (e.g. "Chicken #3", "Tag #2", "#5")
         val combined = "${title.orEmpty()} ${description.orEmpty()}"
-        val match = Regex("""(?:Chicken|Tag|Band|Bird)\s*#?(\d+)""", RegexOption.IGNORE_CASE).find(combined)
+        val match = Regex("""(?:Chicken|Tag|Band|Bird|Paint)\s*#?(\d+)""", RegexOption.IGNORE_CASE).find(combined)
             ?: Regex("""#(\d+)""").find(combined)
 
         if (match != null) {
@@ -172,9 +211,12 @@ object ChickenTagHelper {
         return null
     }
 
-    /**
-     * Returns standard tags for 1..8 for legends, settings, and physical band inventory guides.
-     */
+    /** Returns the 9 paint color tags (#1..#9) excluding the unpainted #10 slot. */
+    fun getPaintPalette(): List<ChickenTagInfo> {
+        return (1 until PALETTE.size).map { getTagInfo(it) }
+    }
+
+    /** Returns all 10 standard tags (#1..#9 Paint Colors + #10 Unpainted). */
     fun getAllStandardTags(): List<ChickenTagInfo> {
         return (1..PALETTE.size).map { getTagInfo(it) }
     }

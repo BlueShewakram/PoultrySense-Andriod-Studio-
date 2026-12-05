@@ -1363,6 +1363,10 @@ track_crop_sig = {}                         # raw_id -> last 16x16 gray crop sig
 track_frozen_streaks = defaultdict(int)     # raw_id -> consecutive pixel-identical observations
 track_appearance_profiles = {}              # display_id -> biometric visual profile (lum, sat, aspect, area, tex)
 track_behavior_smoothers = {}               # display_id -> TemporalBehaviorFilter instance (hysteresis & smoothing)
+track_color_votes = defaultdict(lambda: deque(maxlen=8))  # raw_id -> recent back-paint color votes
+track_locked_color = {}                     # raw_id -> {"color": str, "slot_id": int, "confidence": float}
+display_locked_color = {}                   # display_id -> {"color": str, "slot_id": int, "confidence": float}
+track_last_color_sample = {}                # raw_id -> last color-check timestamp
 anomaly_cache = {}                          # display_id -> last anomaly result
 anomaly_cache_time = {}                    # display_id -> timestamp of last computation
 
@@ -1428,6 +1432,7 @@ APPEARANCE_SAMPLE_SEC = max(0.25, float(os.environ.get("POULTRYSENSE_APPEARANCE_
 PERSISTENT_ALERT_SYNC_SEC = float(os.environ.get("POULTRYSENSE_PERSISTENT_ALERT_SYNC_SEC", "5.0"))
 PERSISTENT_ALERT_REVIEW_SEC = float(os.environ.get("POULTRYSENSE_ALERT_REVIEW_SEC", str(24 * 3600)))
 monitoring_service = None
+_fallback_color_detector = None
 if MONITORING_ENABLED:
     try:
         from monitoring.service import MonitoringService  # noqa: E402
@@ -1442,6 +1447,20 @@ if MONITORING_ENABLED:
     except Exception as _monitoring_exc:
         print(f"[MONITOR] Disabled: {_monitoring_exc}")
         monitoring_service = None
+
+
+def get_color_detector():
+    """Return the active BackPaintColorDetector (from MonitoringService or standalone fallback)."""
+    global _fallback_color_detector
+    if monitoring_service is not None and getattr(monitoring_service, "color_detector", None) is not None:
+        return monitoring_service.color_detector
+    if _fallback_color_detector is None:
+        from monitoring.color_tag import BackPaintColorDetector  # noqa: E402
+        from monitoring.storage import JsonStore  # noqa: E402
+        _fallback_color_detector = BackPaintColorDetector(
+            JsonStore(os.path.join(MONITORING_DIR, "color_reid.json"))
+        )
+    return _fallback_color_detector
 
 # --- Camera Configuration ---
 # Camera index: 1 = external USB camera ("HD Camera")
@@ -1699,6 +1718,45 @@ class AnomalyDetectionEngine:
         }
 
 
+<<<<<<< HEAD
+=======
+# 10-Chicken Poultry Tag Palette matching Android ChickenTagHelper (9 Paint Colors + #10 Unpainted)
+POULTRY_TAG_PALETTE = [
+    {"name": "Red", "hex": "#FF1744", "emoji": "🔴"},
+    {"name": "Blue", "hex": "#0091EA", "emoji": "🔵"},
+    {"name": "Yellow", "hex": "#FFD600", "emoji": "🟡"},
+    {"name": "Green", "hex": "#00E676", "emoji": "🟢"},
+    {"name": "Orange", "hex": "#FF6D00", "emoji": "🟠"},
+    {"name": "Purple", "hex": "#AA00FF", "emoji": "🟣"},
+    {"name": "Pink", "hex": "#FF4081", "emoji": "🌸"},
+    {"name": "Cyan", "hex": "#00E5FF", "emoji": "🔷"},
+    {"name": "Black", "hex": "#1E293B", "emoji": "⚫"},
+    {"name": "Unpainted", "hex": "#64748B", "emoji": "⚪"},
+]
+
+def get_poultry_tag_info(track_id):
+    try:
+        num = int(track_id)
+    except Exception:
+        num = 1
+    idx = (abs(num - 1)) % len(POULTRY_TAG_PALETTE)
+    tag = POULTRY_TAG_PALETTE[idx]
+    phys = (
+        f"Unpainted Natural Bird #{num}"
+        if tag["name"] == "Unpainted"
+        else f"Bright {tag['name']} Back Paint #{num}"
+    )
+    return {
+        "tag_number": num,
+        "tag_color": tag["name"],
+        "tag_color_hex": tag["hex"],
+        "tag_emoji": tag["emoji"],
+        "tag_label": f"{tag['emoji']} {tag['name']} #{num}",
+        "physical_description": phys
+    }
+
+
+>>>>>>> ce8dcfc (new updated)
 GEMINI_SYSTEM_INSTRUCTION = (
     "You are PoultrySense AI's expert poultry veterinary and ethology diagnostic engine.\n"
     "Your objective is to evaluate multimodal chicken observations consisting of:\n"
@@ -3607,6 +3665,7 @@ def purge_display_id_data(disp_id):
     display_coasting_boxes.pop(disp_id, None)
     track_appearance_profiles.pop(disp_id, None)
     track_behavior_smoothers.pop(disp_id, None)
+    display_locked_color.pop(disp_id, None)
     if monitoring_service is not None:
         try:
             # A recycled display slot must not inherit the previous bird's
@@ -3662,6 +3721,10 @@ def reset_all_tracking_state():
     track_frozen_streaks.clear()
     track_appearance_profiles.clear()
     track_behavior_smoothers.clear()
+    track_color_votes.clear()
+    track_locked_color.clear()
+    display_locked_color.clear()
+    track_last_color_sample.clear()
     behavior_history.records.clear()
     behavior_history.baselines.clear()
     gemini_escalator.verdicts.clear()
@@ -3914,13 +3977,8 @@ class TemporalBehaviorFilter:
         return self.current_state
 
 
-def make_display_item(display_id, box, conf, raw_id, cx, cy, crop=None, is_coasting=False):
-    """Build one display item with its own crop.
-
-    The crop MUST travel with the item. The detection loop used to keep a
-    single ``c_crop`` variable that pointed at the last chicken processed,
-    so an earlier bird could be matched to a later bird's appearance.
-    """
+def make_display_item(display_id, box, conf, raw_id, cx, cy, crop=None, is_coasting=False, color_match=None):
+    """Build one display item with its own crop and optional color-paint match."""
     return {
         "display_id": display_id,
         "box": box,
@@ -3930,18 +3988,170 @@ def make_display_item(display_id, box, conf, raw_id, cx, cy, crop=None, is_coast
         "cy": cy,
         "crop": crop,
         "is_coasting": is_coasting,
+        "color_match": color_match,
     }
 
 
-def assign_display_id(raw_id, cx=None, cy=None, box=None, crop=None):
-    """Guarantees consistent Chicken IDs (#1 to #3 in simulation, up to #10 in open coop)
-    even when chickens run fast or change direction. Uses linear motion prediction,
-    flock conservation, biometric appearance profiling (wings, size, patterns), and
-    slot recycling so chicken IDs never escalate to #4..#9 or swap identities."""
+def _crop_from_box(frame, box, min_side=24):
+    if frame is None or box is None:
+        return None
+    try:
+        bx1 = max(0, int(box[0]))
+        by1 = max(0, int(box[1]))
+        bx2 = min(frame.shape[1], int(box[2]))
+        by2 = min(frame.shape[0], int(box[3]))
+        if (bx2 - bx1) >= min_side and (by2 - by1) >= min_side:
+            return frame[by1:by2, bx1:bx2]
+    except Exception:
+        return None
+    return None
+
+
+def detect_track_color_vote(raw_id, crop, curr_time=None):
+    """Vote on a track's back-paint color and lock once consistent across frames."""
+    curr_time = time.time() if curr_time is None else float(curr_time)
+    locked = track_locked_color.get(raw_id)
+    if crop is None:
+        return locked
+
+    if locked is not None and (curr_time - track_last_color_sample.get(raw_id, 0.0)) < 0.5:
+        return locked
+    track_last_color_sample[raw_id] = curr_time
+
+    detector = get_color_detector()
+    detected = detector.detect(crop)
+    if detected is None:
+        return locked
+
+    color_key = detected["color"]
+    slot_id = int(detected["slot_id"])
+    conf = float(detected.get("confidence", 0.0))
+    votes = track_color_votes[raw_id]
+    votes.append((color_key, slot_id, conf))
+
+    counts = Counter((c, s) for c, s, _ in votes)
+    (top_color, top_slot), top_count = counts.most_common(1)[0]
+    total_votes = len(votes)
+    top_confs = [cf for c, _, cf in votes if c == top_color]
+    avg_conf = float(sum(top_confs) / max(1, len(top_confs)))
+
+    min_votes = 2 if avg_conf >= 0.72 else 3
+    if top_count >= min_votes and (top_count / max(1, total_votes)) >= 0.60:
+        lock_entry = {
+            "color": top_color,
+            "display_name": detected.get("display_name", top_color.title()),
+            "slot_id": int(top_slot),
+            "confidence": round(avg_conf, 4),
+            "votes": int(top_count),
+        }
+        track_locked_color[raw_id] = lock_entry
+        return lock_entry
+    return locked
+
+
+def resolve_frame_paint_assignments(confirmed_candidates, frame, curr_time):
+    """Run color detection for each confirmed bird in the frame with 1-to-1 slot exclusivity."""
+    raw_matches = {}
+    for cand in confirmed_candidates:
+        r_id = cand["raw_id"]
+        crop_slice = _crop_from_box(frame, cand["box"], min_side=24)
+        match = detect_track_color_vote(r_id, crop_slice, curr_time)
+        if match is not None:
+            raw_matches[r_id] = dict(match)
+
+    # Arbitrate collisions: at most one track per frame may hold each paint slot
+    by_slot = defaultdict(list)
+    for r_id, m in raw_matches.items():
+        by_slot[int(m["slot_id"])].append((r_id, m))
+
+    resolved = {}
+    for slot_id, claimants in by_slot.items():
+        claimants.sort(
+            key=lambda item: (
+                1 if display_locked_color.get(slot_id, {}).get("color") == item[1]["color"] and track_display_ids.get(item[0]) == slot_id else 0,
+                1 if item[0] in track_locked_color else 0,
+                float(item[1].get("confidence", 0.0)),
+                int(item[1].get("votes", 1)),
+            ),
+            reverse=True,
+        )
+        winner_raw, winner_match = claimants[0]
+        resolved[winner_raw] = winner_match
+    return resolved
+
+
+def assign_display_id(raw_id, cx=None, cy=None, box=None, crop=None, color_match=None):
+    """Assign persistent Chicken IDs (#1..#9 by back-paint color, #10 unpainted fallback).
+
+    When a paint color is confirmed on the chicken's back, that color deterministically
+    claims its slot (#1 Red .. #9 Black) across sessions and server restarts.
+    Unpainted birds fall back to spatial/appearance ReID on non-reserved slots (#10 first).
+    """
     curr_time = time.time()
     max_slots = MAX_TRACKED_CHICKENS
 
     app_info = extract_chicken_appearance(crop, box) if (crop is not None and box is not None) else None
+
+    # Allow direct crop color voting when assign_display_id is called directly (e.g. unit tests)
+    if color_match is None and crop is not None:
+        color_match = detect_track_color_vote(raw_id, crop, curr_time)
+
+    # 0. Color-First Deterministic Assignment (solves cross-session & crossing ReID)
+    if isinstance(color_match, dict):
+        target_slot = int(color_match.get("slot_id") or 0)
+        if 1 <= target_slot <= max_slots:
+            prev_disp = track_display_ids.get(raw_id)
+            if prev_disp == target_slot:
+                track_missed_counts[raw_id] = 0
+                display_locked_color[target_slot] = dict(color_match)
+                if cx is not None and cy is not None:
+                    track_last_positions[raw_id] = (cx, cy, curr_time)
+                    update_track_velocity(target_slot, cx, cy, curr_time)
+                if app_info is not None:
+                    update_chicken_appearance_profile(target_slot, app_info)
+                return target_slot
+
+            # Check if target_slot is currently held by another raw_id
+            conflict_raw = next(
+                (r_id for r_id, d_id in list(track_display_ids.items()) if d_id == target_slot and r_id != raw_id),
+                None,
+            )
+            can_claim = True
+            if conflict_raw is not None:
+                is_missed = track_missed_counts.get(conflict_raw, 0) > 0
+                conflict_locked = conflict_raw in track_locked_color and track_locked_color[conflict_raw].get("slot_id") == target_slot
+                if is_missed or not conflict_locked:
+                    track_display_ids.pop(conflict_raw, None)
+                    track_missed_counts.pop(conflict_raw, None)
+                    track_last_positions.pop(conflict_raw, None)
+                    track_hit_streaks.pop(conflict_raw, None)
+                    track_confirmed_raw_ids.discard(conflict_raw)
+                else:
+                    can_claim = False
+
+            if can_claim:
+                if prev_disp is not None and prev_disp != target_slot:
+                    # Release temporary fallback slot held before paint was confirmed
+                    if prev_disp not in track_display_ids.values() or all(
+                        d != prev_disp for r, d in track_display_ids.items() if r != raw_id
+                    ):
+                        purge_display_id_data(prev_disp)
+                inactive_tracks.pop(target_slot, None)
+                display_coasting_boxes.pop(target_slot, None)
+                track_display_ids[raw_id] = target_slot
+                track_missed_counts[raw_id] = 0
+                track_confirmed_raw_ids.add(raw_id)
+                track_hit_streaks[raw_id] = max(2, track_hit_streaks.get(raw_id, 0))
+                display_locked_color[target_slot] = dict(color_match)
+                if cx is not None and cy is not None:
+                    track_last_positions[raw_id] = (cx, cy, curr_time)
+                    update_track_velocity(target_slot, cx, cy, curr_time)
+                if app_info is not None:
+                    update_chicken_appearance_profile(target_slot, app_info)
+                if target_slot not in track_first_seen:
+                    track_first_seen[target_slot] = curr_time
+                    track_stationary_duration[target_slot] = 0.0
+                return target_slot
 
     # 1. If this raw tracker ID is already mapped, verify bounds, update position/velocity, and return
     if raw_id in track_display_ids:
@@ -4050,12 +4260,21 @@ def assign_display_id(raw_id, cx=None, cy=None, box=None, crop=None):
             track_first_seen[best_match_id] = curr_time
         return best_match_id
 
-    # 3. New Chicken Allocation or Steal Unmatched Stale Slot:
-    # First: Check for an unoccupied slot strictly between 1 and max_slots
+    # 3. New Chicken Allocation (unpainted fallback prefers #10 + non-reserved slots first):
     active_display_ids = set(track_display_ids.values())
-    for cand in range(1, max_slots + 1):
+    detector = get_color_detector()
+    preferred_slots = detector.get_fallback_slots(max_slots) + [
+        s for s in range(1, max_slots + 1)
+    ]
+    seen_pref = set()
+    ordered_candidates = []
+    for s in preferred_slots:
+        if 1 <= s <= max_slots and s not in seen_pref:
+            seen_pref.add(s)
+            ordered_candidates.append(s)
+
+    for cand in ordered_candidates:
         if cand not in active_display_ids:
-            # Purge any previous history/verdicts for this slot so new chicken starts completely fresh!
             purge_display_id_data(cand)
             display_coasting_boxes.pop(cand, None)
             track_display_ids[raw_id] = cand
@@ -4069,10 +4288,7 @@ def assign_display_id(raw_id, cx=None, cy=None, box=None, crop=None):
             track_stationary_duration[cand] = 0.0
             return cand
 
-    # Second: All slots (1..max_slots) are currently mapped in track_display_ids, but
-    # this frame has a new detected chicken that wasn't matched spatially.
-    # By pigeonhole principle, one of the chickens in track_display_ids was missed in this frame!
-    # Recycle the slot of the chicken that has been absent the longest (highest missed count > 0).
+    # Second: Recycle the slot of the chicken that has been absent the longest (highest missed count > 0).
     stale_candidates = []
     for r_id, d_id in list(track_display_ids.items()):
         if d_id <= max_slots:
@@ -4091,9 +4307,6 @@ def assign_display_id(raw_id, cx=None, cy=None, box=None, crop=None):
         track_confirmed_raw_ids.discard(victim_raw_id)
         display_coasting_boxes.pop(recycled_disp_id, None)
 
-        # The recycled slot must start completely fresh. Without this purge the
-        # new bird inherits the departed bird's identity binding, cooldown,
-        # Gemini verdict, alert state, and behavioral history.
         purge_display_id_data(recycled_disp_id)
 
         track_display_ids[raw_id] = recycled_disp_id
@@ -4140,6 +4353,9 @@ def cleanup_stale_ids(active_raw_ids, max_missed=25):
                 track_hit_streaks.pop(raw_id, None)
                 track_crop_sig.pop(raw_id, None)
                 track_frozen_streaks.pop(raw_id, None)
+                track_color_votes.pop(raw_id, None)
+                track_locked_color.pop(raw_id, None)
+                track_last_color_sample.pop(raw_id, None)
                 anomaly_cache.pop(disp_id, None)
                 anomaly_cache_time.pop(disp_id, None)
                 track_confirmed_raw_ids.discard(raw_id)
@@ -4495,6 +4711,58 @@ def api_alerts():
             "gemini_per_bird_cooldown_sec": int(GLOBAL_ALERT_COOLDOWN_SEC),
             "alerts": gemini_escalator.get_active_alerts()
         })
+
+
+@flask_app.route('/api/reid/colors', methods=['GET', 'POST'])
+def api_reid_colors():
+    """Get or update active back-paint colors used for persistent chicken ReID."""
+    detector = get_color_detector()
+    if request.method == 'POST':
+        try:
+            data = request.get_json(force=True, silent=True) or {}
+            if "enabled_colors" in data and isinstance(data["enabled_colors"], list):
+                detector.set_enabled_colors(data["enabled_colors"])
+        except Exception as exc:
+            return jsonify({"status": "error", "error": str(exc)}), 400
+    cfg = detector.get_config()
+    active_bindings = {
+        str(disp_id): dict(info)
+        for disp_id, info in display_locked_color.items()
+    }
+    return jsonify({"status": "success", **cfg, "active_bindings": active_bindings})
+
+
+@flask_app.route('/api/reid/calibrate', methods=['POST'])
+def api_reid_calibrate():
+    """Calibrate HSV color bounds for a paint color from a currently tracked bird."""
+    detector = get_color_detector()
+    try:
+        data = request.get_json(force=True, silent=True) or {}
+        if data.get("reset"):
+            detector.clear_calibration(data.get("color"))
+            return jsonify({"status": "success", **detector.get_config()})
+
+        color_name = str(data.get("color") or "").strip().lower()
+        track_id = int(data.get("track_id") or 0)
+        if not color_name or track_id <= 0:
+            return jsonify({"status": "error", "error": "color and track_id are required"}), 400
+
+        with frame_lock:
+            snap_frame = latest_frame.copy() if latest_frame is not None else None
+            det_match = next(
+                (d for d in (latest_status.get("detections") or []) if int(d.get("track_id") or 0) == track_id),
+                None,
+            )
+        if snap_frame is None or det_match is None or not det_match.get("bbox"):
+            return jsonify({"status": "error", "error": "Target chicken not currently visible"}), 404
+
+        crop = _crop_from_box(snap_frame, det_match["bbox"], min_side=24)
+        cal = detector.calibrate_from_crop(color_name, crop)
+        if cal is None:
+            return jsonify({"status": "error", "error": "Could not extract a clear paint mark from that chicken"}), 422
+        return jsonify({"status": "success", "calibration": cal, **detector.get_config()})
+    except Exception as exc:
+        return jsonify({"status": "error", "error": str(exc)}), 400
 
 
 @flask_app.route('/api/discover')
@@ -5683,6 +5951,7 @@ def camera_loop():
 
             is_sim = getattr(cam, "is_video_file", False)
 
+            confirmed_candidates = []
             for box, conf, raw_id in zip(raw_boxes, raw_confs, active_raw_ids):
                 cx = (box[0] + box[2]) / 2.0
                 cy = (box[1] + box[3]) / 2.0
@@ -5694,15 +5963,9 @@ def camera_loop():
                 if monitoring_service is not None and monitoring_service.should_sample_appearance(
                     raw_id, timestamp=curr_time
                 ):
-                    try:
-                        bx1 = max(0, int(box[0]))
-                        by1 = max(0, int(box[1]))
-                        bx2 = min(frame.shape[1], int(box[2]))
-                        by2 = min(frame.shape[0], int(box[3]))
-                        if (bx2 - bx1) >= 32 and (by2 - by1) >= 32:
-                            c_crop = frame[by1:by2, bx1:bx2].copy()
-                    except Exception:
-                        c_crop = None
+                    sliced = _crop_from_box(frame, box, min_side=32)
+                    if sliced is not None:
+                        c_crop = sliced.copy()
 
                 # 1. Debounce & Spatial Re-ID Check
                 # If this candidate is near an existing chicken, it inherits confirmed status immediately
@@ -5734,12 +5997,40 @@ def camera_loop():
                 else:
                     track_hit_streaks[raw_id] = track_hit_streaks.get(raw_id, 0) + 1
 
-                # 2. Spatial/Appearance-Predictive Display ID allocation
-                # ONLY allocated to CONFIRMED tracks!
-                display_id = assign_display_id(raw_id, cx=cx, cy=cy, box=box, crop=c_crop)
+                confirmed_candidates.append({
+                    "box": box,
+                    "conf": conf,
+                    "raw_id": raw_id,
+                    "cx": cx,
+                    "cy": cy,
+                    "crop": c_crop,
+                })
+
+            # 2. Color-Paint Detection & 1-to-1 Frame Arbitration + Display ID Allocation
+            frame_paint_matches = resolve_frame_paint_assignments(confirmed_candidates, frame, curr_time)
+            for cand in confirmed_candidates:
+                raw_id = cand["raw_id"]
+                box = cand["box"]
+                conf = cand["conf"]
+                cx = cand["cx"]
+                cy = cand["cy"]
+                c_crop = cand["crop"]
+                paint_match = frame_paint_matches.get(raw_id)
+
+                display_id = assign_display_id(
+                    raw_id,
+                    cx=cx,
+                    cy=cy,
+                    box=box,
+                    crop=c_crop,
+                    color_match=paint_match,
+                )
                 if display_id is None:
                     no_slot_dropped += 1
                     continue
+
+                if paint_match is None and display_id in display_locked_color:
+                    paint_match = display_locked_color.get(display_id)
 
                 # 3. Box tracking: register confirmed box
                 seen_display_ids.add(display_id)
@@ -5754,7 +6045,7 @@ def camera_loop():
                 }
                 display_items.append(make_display_item(
                     display_id, box, conf, raw_id, cx, cy,
-                    crop=c_crop, is_coasting=False
+                    crop=c_crop, is_coasting=False, color_match=paint_match
                 ))
 
             # Anti-blink motion coasting: hold confirmed tracks for up to COAST_MAX_FRAMES missed frames
@@ -5883,6 +6174,22 @@ def camera_loop():
             is_coasting = item["is_coasting"]
             # Own crop only. Never fall back to another bird's sampled crop.
             item_crop = item.get("crop")
+            item_color_match = item.get("color_match") or display_locked_color.get(display_id)
+            paint_color_name = (
+                item_color_match.get("color")
+                if isinstance(item_color_match, dict)
+                else ("unpainted" if display_id == 10 else None)
+            )
+            paint_color_conf = (
+                float(item_color_match.get("confidence", 0.0) or 0.0)
+                if isinstance(item_color_match, dict)
+                else 0.0
+            )
+            reid_source = (
+                "color_paint"
+                if isinstance(item_color_match, dict)
+                else ("unpainted_slot" if display_id == 10 else "tracker")
+            )
             is_isolated = isolated_flags[idx]
 
             x1, y1, x2, y2 = map(int, box)
@@ -6269,30 +6576,31 @@ def camera_loop():
             draw_hud_box(frame, (x1, y1), (x2, y2), color, thickness=2, line_len=16)
 
             # Clean minimal badge with Gemini verification indicator
+            color_badge_prefix = f"#{display_id} {paint_color_name.upper()}" if paint_color_name else f"#{display_id}"
             gemini_check = " \u2713" if gemini_verified else ""
             if elapsed_obs < OBSERVATION_WINDOW and unhealthy_prob < 0.45:
-                badge_text = f"#{display_id} {behavior_label.upper()}"
+                badge_text = f"{color_badge_prefix} {behavior_label.upper()}"
             elif gemini_verified:
                 if anomaly_tier == "Normal":
-                    badge_text = f"#{display_id} {behavior_label.upper()}{gemini_check}"
+                    badge_text = f"{color_badge_prefix} {behavior_label.upper()}{gemini_check}"
                 elif anomaly_tier == "Monitor":
-                    badge_text = f"#{display_id} WATCH{gemini_check}"
+                    badge_text = f"{color_badge_prefix} WATCH{gemini_check}"
                 elif anomaly_tier == "Suspicious":
-                    badge_text = f"#{display_id} ATTENTION{gemini_check}"
+                    badge_text = f"{color_badge_prefix} ATTENTION{gemini_check}"
                 else:
-                    badge_text = f"#{display_id} CRITICAL ALERT{gemini_check}"
+                    badge_text = f"{color_badge_prefix} CRITICAL ALERT{gemini_check}"
             elif behavior_label == "recumbent":
-                badge_text = f"#{display_id} RECUMBENT"
+                badge_text = f"{color_badge_prefix} RECUMBENT"
             elif behavior_label in ("walk", "peck") or stationary_sec < 5.0:
-                badge_text = f"#{display_id} {behavior_label.upper()}"
+                badge_text = f"{color_badge_prefix} {behavior_label.upper()}"
             elif anomaly_tier == "Normal":
-                badge_text = f"#{display_id} {behavior_label.upper()}"
+                badge_text = f"{color_badge_prefix} {behavior_label.upper()}"
             elif anomaly_tier in ("Monitor", "Suspicious"):
-                badge_text = f"#{display_id} WATCH"
+                badge_text = f"{color_badge_prefix} WATCH"
             elif anomaly_tier == "High Concern":
-                badge_text = f"#{display_id} EVALUATING..."
+                badge_text = f"{color_badge_prefix} EVALUATING..."
             else:
-                badge_text = f"#{display_id} WATCH"
+                badge_text = f"{color_badge_prefix} WATCH"
 
             font = cv2.FONT_HERSHEY_SIMPLEX
             font_scale = 0.45
@@ -6362,7 +6670,10 @@ def camera_loop():
                 "motion": round(motion, 1),
                 "observed_sec": round(elapsed_obs, 1),
                 "stationary_sec": round(stationary_sec, 1),
-                "bbox": [x1, y1, x2, y2]
+                "bbox": [x1, y1, x2, y2],
+                "paint_color": paint_color_name,
+                "paint_confidence": round(paint_color_conf, 3),
+                "reid_source": reid_source,
             }
 
             # Persistent identity + alert state. Additive fields only; an
@@ -6789,7 +7100,16 @@ def main():
                                     continue
                                 action = str(cmd_data.get("action") or cmd_key).strip().lower()
                                 if action == "scan_start":
-                                    scan_start()
+                                    fb_batch_id = str(cmd_data.get("batch_id") or "").strip()
+                                    try:
+                                        fb_day = int(cmd_data.get("day_number") or 1)
+                                    except (TypeError, ValueError):
+                                        fb_day = 1
+                                    try:
+                                        fb_hours = int(cmd_data.get("duration_hours") or 4)
+                                    except (TypeError, ValueError):
+                                        fb_hours = 4
+                                    scan_start(batch_id=fb_batch_id, day_number=fb_day, duration_hours=fb_hours)
                                 elif action == "scan_stop":
                                     barn_name = str(cmd_data.get("barn_name") or "").strip()
                                     scan_stop(barn_name)

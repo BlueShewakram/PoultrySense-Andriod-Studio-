@@ -146,6 +146,50 @@ class MonitoringServiceTests(unittest.TestCase):
         self.assertFalse(service.should_sample_appearance(1, timestamp=100.2))
         self.assertTrue(service.should_sample_appearance(1, timestamp=100.5))
 
+    def test_multiple_sessions_same_day_accumulate_without_overwriting(self):
+        service = self.service()
+        # Session 1: 15 minutes
+        service.start_scan("batch_1", 1, 4, timestamp=1000.0)
+        service.observe_identity(
+            "chicken_0001",
+            behavior="walk",
+            motion=2.0,
+            is_isolated=False,
+            anomaly_score=5,
+            anomaly_tier="Normal",
+            timestamp=1000.1,
+        )
+        service.observe_identity(
+            "chicken_0001",
+            behavior="peck",
+            motion=1.5,
+            is_isolated=False,
+            anomaly_score=5,
+            anomaly_tier="Normal",
+            timestamp=1002.1,
+        )
+        res1 = service.finish_scan(timestamp=1900.0)
+        self.assertEqual(res1["day"]["scan_duration_sec"], 900.0)
+
+        # Inactive gap from 1900.0 to 3000.0 must NOT be counted
+        # Session 2: 30 minutes
+        service.start_scan("batch_1", 1, 4, timestamp=3000.0)
+        service.observe_identity(
+            "chicken_0001",
+            behavior="rest",
+            motion=0.1,
+            is_isolated=False,
+            anomaly_score=65,
+            anomaly_tier="Suspicious",
+            timestamp=3000.1,
+        )
+        res2 = service.finish_scan(timestamp=4800.0)
+        day = res2["day"]
+        self.assertEqual(day["day_key"], "batch_1:day_1")
+        self.assertEqual(len(day["sessions"]), 2)
+        self.assertEqual(day["scan_duration_sec"], 2700.0)
+        self.assertEqual(day["identities"]["chicken_0001"]["sample_count"], 3)
+
 
 if __name__ == "__main__":
     unittest.main()

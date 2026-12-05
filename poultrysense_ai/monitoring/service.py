@@ -17,6 +17,7 @@ from .alerts import AlertStateMachine, RANK
 from .appearance import signature_from_crop
 from .baseline import BaselineManager
 from .behavior_daily import DailyBehaviorAggregator
+from .color_tag import BackPaintColorDetector
 from .identity import IdentityRegistry
 from .storage import JsonStore
 
@@ -51,6 +52,9 @@ class MonitoringService:
                 pass
 
         self.daily = DailyBehaviorAggregator(sample_interval_sec=self.sample_interval_sec)
+        self.color_detector = BackPaintColorDetector(
+            JsonStore(os.path.join(self.data_dir, "color_reid.json"))
+        )
         self.baselines = BaselineManager(JsonStore(os.path.join(self.data_dir, "baselines.json")))
         self.alerts = AlertStateMachine(JsonStore(os.path.join(self.data_dir, "alerts.json")))
         self.alerts.restore(now=self.now_fn())
@@ -141,11 +145,20 @@ class MonitoringService:
                 identity_id: record.get("state", "Healthy")
                 for identity_id, record in self.alerts.all().items()
             }
-            day = self.daily.finish_day(
+            session_day = self.daily.finish_day(
                 ended_at=timestamp,
                 status_transitions=transitions,
                 final_states=final_states,
             )
+
+            day_key = session_day.get("day_key", "")
+            existing_day = self._daily_data["records"].get(day_key) if day_key else None
+            if isinstance(existing_day, dict) and existing_day.get("day_key") == day_key:
+                day = self._merge_day_records(existing_day, session_day)
+            else:
+                day = copy.deepcopy(session_day)
+                if day_key:
+                    day["sessions"] = [self._session_summary_entry(session_day, 1)]
 
             baseline_updates = {}
             for identity_id, record in day.get("identities", {}).items():
@@ -171,8 +184,8 @@ class MonitoringService:
                     "update": update,
                 }
 
-            if day.get("day_key"):
-                self._daily_data["records"][day["day_key"]] = day
+            if day_key:
+                self._daily_data["records"][day_key] = day
                 keys = list(self._daily_data["records"].keys())
                 if len(keys) > 100:
                     for stale in keys[:-100]:
@@ -189,6 +202,126 @@ class MonitoringService:
                 "alert_transitions": transitions,
                 "day_status": self._day_summary(day),
             }
+
+    @staticmethod
+    def _session_summary_entry(session_day: dict, session_index: int) -> dict:
+        return {
+            "session_number": int(session_index),
+            "started_at": session_day.get("started_at", 0.0),
+            "ended_at": session_day.get("ended_at", 0.0),
+            "scan_duration_sec": session_day.get("scan_duration_sec", 0.0),
+            "identity_count": len(session_day.get("identities", {})),
+        }
+
+    def _merge_day_records(self, existing_day: dict, session_day: dict) -> dict:
+        """Accumulate multiple sessions on the same monitoring day without discarding earlier sessions."""
+        merged = copy.deepcopy(existing_day)
+        sessions = list(merged.get("sessions") or [])
+        if not sessions:
+            sessions.append(self._session_summary_entry(existing_day, 1))
+        sessions.append(self._session_summary_entry(session_day, len(sessions) + 1))
+        merged["sessions"] = sessions
+
+        old_dur = float(merged.get("scan_duration_sec", 0.0) or 0.0)
+        new_dur = float(session_day.get("scan_duration_sec", 0.0) or 0.0)
+        total_dur = round(max(1.0, old_dur + new_dur), 1)
+        merged["started_at"] = min(
+            float(merged.get("started_at", session_day.get("started_at", 0.0)) or 0.0),
+            float(session_day.get("started_at", 0.0) or 0.0),
+        )
+        merged["ended_at"] = max(
+            float(merged.get("ended_at", 0.0) or 0.0),
+            float(session_day.get("ended_at", 0.0) or 0.0),
+        )
+        merged["scan_duration_sec"] = total_dur
+        merged["duration_hours"] = round(total_dur / 3600.0, 2)
+        merged["unresolved_samples"] = int(merged.get("unresolved_samples", 0) or 0) + int(
+            session_day.get("unresolved_samples", 0) or 0
+        )
+
+        merged_identities = merged.setdefault("identities", {})
+        for identity_id, rec in (session_day.get("identities") or {}).items():
+            prev = merged_identities.get(identity_id)
+            if prev is None:
+                updated = copy.deepcopy(rec)
+                updated_cov = min(1.0, max(0.0, float(updated.get("observed_sec", 0.0)) / total_dur))
+                updated["coverage"] = round(updated_cov, 3)
+                updated["coverage_valid"] = updated_cov >= self.daily.min_coverage
+                merged_identities[identity_id] = updated
+                continue
+
+            old_samples = int(prev.get("sample_count", 0) or 0)
+            new_samples = int(rec.get("sample_count", 0) or 0)
+            total_samples = old_samples + new_samples
+            denom = max(1, total_samples)
+
+            old_pct = prev.get("behavior_pct") or {}
+            new_pct = rec.get("behavior_pct") or {}
+            behavior_pct = {
+                key: round(
+                    (float(old_pct.get(key, 0.0)) * old_samples + float(new_pct.get(key, 0.0)) * new_samples)
+                    / denom,
+                    1,
+                )
+                for key in ("walk", "peck", "stand", "rest", "recumbent")
+            }
+
+            observed_sec = round(float(prev.get("observed_sec", 0.0)) + float(rec.get("observed_sec", 0.0)), 1)
+            coverage = min(1.0, max(0.0, observed_sec / total_dur))
+            old_counts = prev.get("anomaly_counts") or {}
+            new_counts = rec.get("anomaly_counts") or {}
+            merged_counts = {
+                tier: int(old_counts.get(tier, 0)) + int(new_counts.get(tier, 0))
+                for tier in ("Normal", "Monitor", "Suspicious", "High Concern")
+            }
+
+            prev_transitions = list(prev.get("status_transitions") or [])
+            new_transitions = list(rec.get("status_transitions") or [])
+            prev_final = prev.get("final_state", "Healthy")
+            new_final = rec.get("final_state", "Healthy")
+            final_state = new_final if RANK.get(new_final, 0) >= RANK.get(prev_final, 0) else prev_final
+
+            merged_identities[identity_id] = {
+                "identity_id": identity_id,
+                "first_seen": min(float(prev.get("first_seen", rec.get("first_seen", 0.0))), float(rec.get("first_seen", 0.0))),
+                "last_seen": max(float(prev.get("last_seen", 0.0)), float(rec.get("last_seen", 0.0))),
+                "observed_sec": observed_sec,
+                "coverage": round(coverage, 3),
+                "coverage_valid": coverage >= self.daily.min_coverage,
+                "sample_count": total_samples,
+                "behavior_pct": behavior_pct,
+                "active_pct": round(behavior_pct.get("walk", 0.0) + behavior_pct.get("peck", 0.0), 1),
+                "avg_motion": round(
+                    (float(prev.get("avg_motion", 0.0)) * old_samples + float(rec.get("avg_motion", 0.0)) * new_samples)
+                    / denom,
+                    2,
+                ),
+                "isolation_pct": round(
+                    (float(prev.get("isolation_pct", 0.0)) * old_samples + float(rec.get("isolation_pct", 0.0)) * new_samples)
+                    / denom,
+                    1,
+                ),
+                "anomaly_counts": merged_counts,
+                "anomaly_duration_sec": round(
+                    float(prev.get("anomaly_duration_sec", 0.0)) + float(rec.get("anomaly_duration_sec", 0.0)), 1
+                ),
+                "monitor_duration_sec": round(
+                    float(prev.get("monitor_duration_sec", 0.0)) + float(rec.get("monitor_duration_sec", 0.0)), 1
+                ),
+                "identity_confidence": float(rec.get("identity_confidence", prev.get("identity_confidence", 0.0))),
+                "identity_reliable": bool(prev.get("identity_reliable", False) or rec.get("identity_reliable", False)),
+                "status_transitions": prev_transitions + new_transitions,
+                "final_state": final_state,
+            }
+
+        # Refresh coverage on identities that were only present in earlier sessions
+        for identity_id, prec in merged_identities.items():
+            if identity_id not in (session_day.get("identities") or {}):
+                cov = min(1.0, max(0.0, float(prec.get("observed_sec", 0.0)) / total_dur))
+                prec["coverage"] = round(cov, 3)
+                prec["coverage_valid"] = cov >= self.daily.min_coverage
+
+        return merged
 
     @staticmethod
     def _effective_day_status(record: dict, comparison: dict) -> str:
@@ -251,10 +384,23 @@ class MonitoringService:
         timestamp = float(timestamp if timestamp is not None else self.now_fn())
         try:
             with self._lock:
+                color_tag = det.get("paint_color")
+                color_conf = float(det.get("paint_confidence", 0.0) or 0.0)
+                if color_tag is None and crop is not None:
+                    detected = self.color_detector.detect(crop)
+                    if detected is not None:
+                        color_tag = detected.get("color")
+                        color_conf = float(detected.get("confidence", 0.0) or 0.0)
                 signature = None
                 if crop is not None:
                     signature = signature_from_crop(crop, box)
-                resolution = self.identities.resolve(int(track_id), signature, timestamp)
+                resolution = self.identities.resolve(
+                    int(track_id),
+                    signature,
+                    timestamp,
+                    color_tag=color_tag,
+                    color_confidence=color_conf,
+                )
                 identity_id = resolution.get("identity_id")
                 if not identity_id:
                     self.daily.note_unresolved(timestamp)
@@ -389,6 +535,20 @@ class MonitoringService:
             self._session_store.save({"schema": 1, "active_scan": None})
             self._snapshot_store.save({})
 
+    # --------------------------------------------------------------- color reid
+    def detect_paint_color(self, crop) -> Optional[dict]:
+        return self.color_detector.detect(crop)
+
+    def get_color_reid_config(self) -> dict:
+        return self.color_detector.get_config()
+
+    def set_enabled_colors(self, colors: list[str]) -> dict:
+        self.color_detector.set_enabled_colors(colors)
+        return self.color_detector.get_config()
+
+    def calibrate_paint_color(self, color_name: str, crop) -> Optional[dict]:
+        return self.color_detector.calibrate_from_crop(color_name, crop)
+
     # -------------------------------------------------------------------- reads
     def get_identities(self) -> list:
         result = []
@@ -398,6 +558,8 @@ class MonitoringService:
                 {
                     "identity_id": identity["identity_id"],
                     "label": identity.get("label"),
+                    "color_tag": identity.get("color_tag"),
+                    "slot_id": identity.get("slot_id"),
                     "verified": identity.get("verified", False),
                     "reliable": bool(
                         identity.get("verified")

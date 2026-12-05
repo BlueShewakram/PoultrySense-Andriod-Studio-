@@ -1,9 +1,7 @@
 package com.example.poultrysense.data.models
 
+import com.example.poultrysense.data.MonitoringCalendar
 import com.google.gson.annotations.SerializedName
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /**
  * Per-chicken detail recorded during a checkup session.
@@ -17,7 +15,7 @@ data class ChickenSessionDetail(
 )
 
 /**
- * Daily behavioral baseline summary computed from a 1–7 hour monitoring session.
+ * Daily behavioral baseline summary computed from a monitoring session or aggregated across a day.
  */
 data class DayBaseline(
     val walkPct: Double = 0.0,
@@ -33,7 +31,8 @@ data class DayBaseline(
 )
 
 /**
- * A completed AI checkup scan session with per-chicken breakdown, day baseline, and barn location.
+ * A completed AI checkup recording session with per-chicken breakdown, day baseline, and barn location.
+ * Multiple sessions recorded on the same Asia/Manila calendar day belong to the same monitoring day.
  */
 data class ScanSession(
     val id: String = "",
@@ -64,7 +63,15 @@ data class ScanSession(
     val videoPath: String = "",
     val videoUrl: String = "",
     @SerializedName(value = "isBatchCompleted", alternate = ["batchCompleted"])
-    val isBatchCompleted: Boolean = false
+    val isBatchCompleted: Boolean = false,
+    // ─── Daily Session Grouping & Timing Fields (Asia/Manila) ───
+    val dateKey: String = "",
+    val sessionIndexInDay: Int = 0,
+    val startTimeMillis: Long = 0L,
+    val endTimeMillis: Long = 0L,
+    val startTimeText: String = "",
+    val endTimeText: String = "",
+    val targetDurationMinutes: Int = 0
 ) {
     val safeChickenDetails: List<ChickenSessionDetail>
         get() = chickenDetails ?: emptyList()
@@ -83,17 +90,107 @@ data class ScanSession(
                 ?: if (illCount > 0) "Action Needed" else "Healthy"
         }
 
+    val effectiveDateKey: String
+        get() {
+            if (dateKey.isNotBlank()) return dateKey
+            if (startTimeMillis > 0L) return MonitoringCalendar.dateKeyFromMillis(startTimeMillis)
+            if (timestamp > 0L) return MonitoringCalendar.dateKeyFromMillis(timestamp)
+            return MonitoringCalendar.parseLegacyDateToDateKey(date)
+                ?: "day-${dayNumber.coerceAtLeast(1)}"
+        }
+
+    val effectiveDisplayDate: String
+        get() = MonitoringCalendar.formatDisplayDate(effectiveDateKey, fallback = date)
+
+    val effectiveStartTimeMillis: Long
+        get() = when {
+            startTimeMillis > 0L -> startTimeMillis
+            timestamp > 0L && durationSec > 0.0 -> (timestamp - (durationSec * 1000.0).toLong()).coerceAtLeast(0L)
+            else -> timestamp
+        }
+
+    val effectiveEndTimeMillis: Long
+        get() = when {
+            endTimeMillis > 0L -> endTimeMillis
+            else -> timestamp
+        }
+
+    val effectiveDurationSec: Double
+        get() = when {
+            durationSec > 0.0 -> durationSec
+            startTimeMillis > 0L && endTimeMillis > startTimeMillis -> (endTimeMillis - startTimeMillis) / 1000.0
+            else -> 0.0
+        }
+
+    val effectiveTargetMinutes: Int
+        get() = when {
+            targetDurationMinutes > 0 -> targetDurationMinutes
+            else -> durationHours.coerceIn(1, 7) * 60
+        }
+
+    val effectiveStartTimeText: String
+        get() = startTimeText.ifBlank {
+            val ms = effectiveStartTimeMillis
+            if (ms > 0L) MonitoringCalendar.formatTime(ms) else time
+        }
+
+    val effectiveEndTimeText: String
+        get() = endTimeText.ifBlank {
+            val ms = effectiveEndTimeMillis
+            if (ms > 0L) MonitoringCalendar.formatTime(ms) else time
+        }
+
     val barnDisplayName: String
         get() = listOfNotNull(barnName, zoneName)
             .filter { it.isNotBlank() }
             .joinToString(" • ")
             .ifEmpty { "Main Barn • Zone 1" }
 
-    /** Full timestamp with seconds, falling back to the legacy date/time strings. */
+    /** Full timestamp with seconds in Asia/Manila, falling back to legacy date/time strings. */
     val loggedAt: String
         get() = if (timestamp > 0L) {
-            SimpleDateFormat("MMM d, yyyy • hh:mm:ss a", Locale.getDefault()).format(Date(timestamp))
+            MonitoringCalendar.formatDateTimeWithSeconds(timestamp)
         } else {
             listOfNotNull(date, time).filter { it.isNotBlank() }.joinToString(" • ")
         }
 }
+
+/**
+ * One calendar monitoring day (Asia/Manila) inside a batch, containing 1 or more recording sessions.
+ */
+data class MonitoringDayGroup(
+    val batchId: String,
+    val dayNumber: Int,
+    val dateKey: String,
+    val displayDate: String,
+    val sessions: List<ScanSession>,
+    val totalRecordedSec: Double,
+    val dailyTargetMinutes: Int,
+    val aggregatedBaseline: DayBaseline?,
+    val totalFlockObserved: Int,
+    val healthyCount: Int,
+    val flaggedCount: Int,
+    val healthIndex: String,
+    val dayVerdict: String,
+    val verdictReason: String,
+    val uniqueChickenDetails: List<ChickenSessionDetail>
+)
+
+/**
+ * Cumulative anomaly and health summary across all sessions and days of a batch.
+ */
+data class CombinedBatchSummary(
+    val batchId: String = "",
+    val title: String = "Combined Summary (Day 1)",
+    val dayCount: Int = 0,
+    val totalSessions: Int = 0,
+    val totalRecordedSec: Double = 0.0,
+    val totalFlockObserved: Int = 0,
+    val flaggedBirdCount: Int = 0,
+    val healthyBirdCount: Int = 0,
+    val overallVerdict: String = "Healthy",
+    val perDayTimeline: String = "",
+    val avgBaseline: DayBaseline? = null,
+    val conclusionLine: String = "",
+    val updatedAtMillis: Long = 0L
+)
