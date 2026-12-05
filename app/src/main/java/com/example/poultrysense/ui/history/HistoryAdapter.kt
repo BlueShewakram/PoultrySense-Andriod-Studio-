@@ -83,16 +83,6 @@ class HistoryAdapter(
             layoutBatchDays.removeAllViews()
             val inflater = LayoutInflater.from(ctx)
 
-<<<<<<< HEAD
-            for (day in batch.days) {
-                val row = inflater.inflate(R.layout.item_history_day_row, layoutBatchDays, false)
-                val tvDayTitle = row.findViewById<TextView>(R.id.tvDayTitle)
-                val tvDayVerdict = row.findViewById<TextView>(R.id.tvDayVerdict)
-                val tvDayMeta = row.findViewById<TextView>(R.id.tvDayMeta)
-                val tvDayBaseline = row.findViewById<TextView>(R.id.tvDayBaseline)
-                val tvDayFlagged = row.findViewById<TextView>(R.id.tvDayFlagged)
-                val tvDayVideoLink = row.findViewById<TextView>(R.id.tvDayVideoLink)
-=======
             batch.days.forEachIndexed { dayIndex, day ->
                 val dayRow = inflater.inflate(R.layout.item_history_day_row, layoutBatchDays, false)
                 val layoutDayHeader = dayRow.findViewById<LinearLayout>(R.id.layoutDayHeader)
@@ -103,8 +93,8 @@ class HistoryAdapter(
                 val tvDayProgressLabel = dayRow.findViewById<TextView>(R.id.tvDayProgressLabel)
                 val progressDayTarget = dayRow.findViewById<ProgressBar>(R.id.progressDayTarget)
                 val tvDayBaseline = dayRow.findViewById<TextView>(R.id.tvDayBaseline)
+                val tvDayFlagged = dayRow.findViewById<TextView>(R.id.tvDayFlagged)
                 val layoutDaySessions = dayRow.findViewById<LinearLayout>(R.id.layoutDaySessions)
->>>>>>> ce8dcfc (new updated)
 
                 tvDayTitle.text = "Day ${day.dayNumber} – ${day.displayDate}"
                 applyVerdictBadge(ctx, tvDayVerdict, day.dayVerdict)
@@ -134,8 +124,7 @@ class HistoryAdapter(
                     if (day.verdictReason.isNotBlank()) "$birdSummary\n${day.verdictReason}" else birdSummary
                 }
 
-<<<<<<< HEAD
-                val flagged = day.safeChickenDetails
+                val flagged = day.uniqueChickenDetails
                     .filter { detail ->
                         val tier = detail.anomalyTier.orEmpty()
                         (tier.isNotBlank() &&
@@ -150,7 +139,7 @@ class HistoryAdapter(
                 } else {
                     tvDayFlagged.visibility = View.VISIBLE
                     tvDayFlagged.text = buildString {
-                        append("Flagged in this scan:")
+                        append("Flagged on Day ${day.dayNumber}:")
                         flagged.forEach { detail ->
                             val tier = detail.anomalyTier?.takeIf { it.isNotBlank() } ?: "Needs Attention"
                             append("\n• Chicken #${detail.chickenId} — $tier")
@@ -171,28 +160,6 @@ class HistoryAdapter(
                     }
                 }
 
-                val rawVidUrl = day.videoUrl.ifBlank {
-                    if (day.videoPath.isNotBlank()) "/recordings/${day.videoPath}" else ""
-                }
-                if (rawVidUrl.isNotBlank()) {
-                    tvDayVideoLink.visibility = View.VISIBLE
-                    tvDayVideoLink.setOnClickListener {
-                        val fullUrl = if (rawVidUrl.startsWith("http")) {
-                            rawVidUrl
-                        } else {
-                            val base = ServerPreferences.getBaseUrl(ctx).trimEnd('/')
-                            "$base$rawVidUrl"
-                        }
-                        try {
-                            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(fullUrl)))
-                        } catch (_: Exception) {
-                            Toast.makeText(
-                                ctx,
-                                "Cannot open video right now. Make sure your AI Hub PC is online on the same Wi-Fi.",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }
-=======
                 // Populate individual sessions inside this monitoring day
                 layoutDaySessions.removeAllViews()
                 for (session in day.sessions) {
@@ -202,7 +169,6 @@ class HistoryAdapter(
                         view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                         onLongPressSession(batch, day, session)
                         true
->>>>>>> ce8dcfc (new updated)
                     }
                     layoutDaySessions.addView(sessionRow)
                 }

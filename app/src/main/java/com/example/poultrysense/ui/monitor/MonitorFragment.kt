@@ -61,6 +61,7 @@ import com.example.poultrysense.data.AiServerScanner
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import com.example.poultrysense.data.ChickenTagHelper
 import com.example.poultrysense.data.models.AlertSeverity
 import com.example.poultrysense.data.models.ChickenSessionDetail
 import com.example.poultrysense.data.models.FarmAlert
@@ -1037,11 +1038,8 @@ class MonitorFragment : Fragment() {
     ) {
         val ctx = context ?: return
         val trackId = detection.trackId ?: index
-<<<<<<< HEAD
-=======
         val tagInfo = ChickenTagHelper.getTagByColorName(detection.paintColor)
             ?: ChickenTagHelper.getTagInfo(trackId)
->>>>>>> ce8dcfc (new updated)
         val conf = ((detection.confidence ?: 0.0) * 100).toInt()
         val detail = detection.healthDetail?.takeIf { it.isNotEmpty() } ?: "Normal Locomotion"
         val tier = detection.anomalyTier ?: "Normal"
@@ -1049,9 +1047,6 @@ class MonitorFragment : Fragment() {
         val geminiVerified = detection.geminiVerified ?: false
 
         val verdictSource = if (geminiVerified) "✓ Gemini" else "Local"
-<<<<<<< HEAD
-        tvTitle.text = "Chicken #$trackId ($verdictSource • ${TierLabels.forTier(tier)})"
-=======
         val paintSuffix = when {
             detection.reidSource == "color_paint" && !detection.paintColor.isNullOrBlank() ->
                 "${tagInfo.colorName} Paint"
@@ -1060,7 +1055,6 @@ class MonitorFragment : Fragment() {
             else -> "${tagInfo.colorName} Tag"
         }
         tvTitle.text = "Chicken #$trackId [$paintSuffix] ($verdictSource • ${TierLabels.forTier(tier)})"
->>>>>>> ce8dcfc (new updated)
         tvNum.text = "#$trackId"
 
         // Neutral identity badge; no physical color tag coding.

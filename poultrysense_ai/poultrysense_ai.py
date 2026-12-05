@@ -1718,8 +1718,6 @@ class AnomalyDetectionEngine:
         }
 
 
-<<<<<<< HEAD
-=======
 # 10-Chicken Poultry Tag Palette matching Android ChickenTagHelper (9 Paint Colors + #10 Unpainted)
 POULTRY_TAG_PALETTE = [
     {"name": "Red", "hex": "#FF1744", "emoji": "🔴"},
@@ -1754,9 +1752,6 @@ def get_poultry_tag_info(track_id):
         "tag_label": f"{tag['emoji']} {tag['name']} #{num}",
         "physical_description": phys
     }
-
-
->>>>>>> ce8dcfc (new updated)
 GEMINI_SYSTEM_INSTRUCTION = (
     "You are PoultrySense AI's expert poultry veterinary and ethology diagnostic engine.\n"
     "Your objective is to evaluate multimodal chicken observations consisting of:\n"

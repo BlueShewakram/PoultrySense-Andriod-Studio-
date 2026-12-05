@@ -22,5 +22,8 @@ data class FarmAlert(
     /** Completed scan this alert belongs to, if any. */
     val scanId: String? = null,
     /** Optional base64 JPEG data URI snapshot attached by the Edge server when flagged. */
-    val snapshotB64: String? = null
+    val snapshotB64: String? = null,
+    val tagColorName: String? = null,
+    val tagColorHex: String? = null,
+    val tagNumber: Int? = null
 )
