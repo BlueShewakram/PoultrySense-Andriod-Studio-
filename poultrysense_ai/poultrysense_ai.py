@@ -161,7 +161,7 @@ load_env_file()
 # Detection is the expensive stage. The preview remains smooth on its own
 # thread, while boxes update at a sustainable production cadence.
 # 12 Hz on Ryzen 5 3500 + RX 580 keeps boxes fresh without starving classifiers.
-DETECTION_MAX_RATE_HZ = float(os.environ.get("DETECTION_MAX_RATE_HZ", "12.0"))
+DETECTION_MAX_RATE_HZ = float(os.environ.get("DETECTION_MAX_RATE_HZ", "30.0"))
 
 # Two thresholds, deliberately different:
 #

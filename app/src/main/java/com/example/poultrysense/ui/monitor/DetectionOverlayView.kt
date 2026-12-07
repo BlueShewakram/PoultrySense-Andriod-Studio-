@@ -214,15 +214,8 @@ class DetectionOverlayView @JvmOverloads constructor(
             }
         }
 
-        // Departed tracks: provide a 900ms persistence window so passing chickens or turned-away poses don't flicker or disappear
-        activeTracks.values.forEach { track ->
-            if (track.key !in seenKeys) {
-                if (now - track.lastSeenMs > 900L) {
-                    track.targetAlpha = 0f
-                    track.isAlive = false
-                }
-            }
-        }
+        // Remove departed tracks immediately so boxes don't hover after a bird moves or leaves
+        activeTracks.entries.removeAll { it.key !in seenKeys }
 
         lastFrameTimeMs = now
         postInvalidateOnAnimation()
