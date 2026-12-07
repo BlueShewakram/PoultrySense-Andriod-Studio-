@@ -1281,6 +1281,7 @@ if not os.path.exists(TRACKER_YAML):
     TRACKER_YAML = os.path.join(SCRIPT_DIR, "pipeline", "botsort.yaml")
 
 DET_MODELS = [
+    os.path.join(MODELS_DIR, "PoultrySense_ChickenDet_v6_pio_26n.pt"),
     os.path.join(MODELS_DIR, "PoultrySense_ChickenDet_v5_26n.pt"),
     os.path.join(MODELS_DIR, "PoultrySense_ChickenDet_v4_26n.pt"),
     os.path.join(MODELS_DIR, "healthyChicken detector V5.pt"),
@@ -6141,21 +6142,11 @@ def camera_loop():
         isolated_count = 0
         observing_count = 0
 
-        # Check spatial isolation across displayed chickens
-        isolation_thresh = 0.25 * w_frame
-        isolated_flags = []
-        for i, item in enumerate(display_items):
-            is_iso = False
-            if len(display_items) > 1:
-                min_dist = min(
-                    np.hypot(item["cx"] - other["cx"], item["cy"] - other["cy"])
-                    for j, other in enumerate(display_items) if j != i
-                )
-                if min_dist > isolation_thresh:
-                    is_iso = True
-            isolated_flags.append(is_iso)
-            if is_iso:
-                isolated_count += 1
+        # Body-size-normalized spatial grouping & isolation (cKDTree + connected_components)
+        from pipeline.social_grouping import compute_flock_grouping
+        grouping_info = compute_flock_grouping(display_items, frame_width=w_frame)
+        isolated_flags = [g["is_alone"] for g in grouping_info]
+        isolated_count = sum(1 for flag in isolated_flags if flag)
 
         # 2. Process each detected chicken with High-FPS throttled classification
         classified_this_frame = 0
@@ -6186,6 +6177,8 @@ def camera_loop():
                 else ("unpainted_slot" if display_id == 10 else "tracker")
             )
             is_isolated = isolated_flags[idx]
+            group_size = grouping_info[idx]["group_size"]
+            nearest_neighbor_dist = grouping_info[idx]["nearest_neighbor_dist"]
 
             x1, y1, x2, y2 = map(int, box)
             x1, y1 = max(0, x1), max(0, y1)
@@ -6662,6 +6655,8 @@ def camera_loop():
                 "reason": "IMMOBILE / UNABLE TO WALK" if is_critically_immobile else (behavior_label.upper() if anomaly_tier == "Normal" else anomaly_tier),
 
                 "isolated": is_isolated,
+                "group_size": group_size,
+                "nearest_neighbor_dist": nearest_neighbor_dist,
                 "motion": round(motion, 1),
                 "observed_sec": round(elapsed_obs, 1),
                 "stationary_sec": round(stationary_sec, 1),

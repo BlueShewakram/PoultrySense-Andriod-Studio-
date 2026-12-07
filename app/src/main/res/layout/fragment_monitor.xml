@@ -832,19 +832,31 @@
                             android:textColor="#0F172A"
                             android:textSize="13sp" />
 
-                        <TextView
+                        <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnConfigureColorReid"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
                             android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:background="@drawable/bg_healthy_badge"
-                            android:clickable="true"
-                            android:focusable="true"
+                            android:layout_height="34dp"
+                            android:backgroundTint="#F0FDF4"
                             android:fontFamily="sans-serif-bold"
-                            android:paddingHorizontal="10dp"
-                            android:paddingVertical="4dp"
-                            android:text="Paint Color ReID"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:minWidth="0dp"
+                            android:minHeight="0dp"
+                            android:paddingHorizontal="12dp"
+                            android:paddingVertical="0dp"
+                            android:text="Chicken Colors"
+                            android:textAllCaps="false"
                             android:textColor="@color/primary"
-                            android:textSize="11sp" />
+                            android:textSize="11.5sp"
+                            app:cornerRadius="12dp"
+                            app:icon="@drawable/ic_tune"
+                            app:iconGravity="textStart"
+                            app:iconPadding="5dp"
+                            app:iconSize="14dp"
+                            app:iconTint="@color/primary"
+                            app:strokeColor="@color/primary"
+                            app:strokeWidth="1.2dp" />
                     </LinearLayout>
 
                     <!-- Subject Item 1 -->

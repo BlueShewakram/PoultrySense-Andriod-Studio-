@@ -3,12 +3,12 @@
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_marginTop="10dp"
+    android:layout_marginTop="6dp"
     android:background="@drawable/bg_date_chip"
     android:backgroundTint="@color/surface_container"
     android:longClickable="true"
     android:orientation="vertical"
-    android:padding="12dp">
+    android:padding="10dp">
 
     <!-- Tappable Accordion Header -->
     <LinearLayout
@@ -45,7 +45,7 @@
                 android:fontFamily="sans-serif-black"
                 android:text="Day 1 – December 4, 2026"
                 android:textColor="@color/text_primary"
-                android:textSize="13.5sp" />
+                android:textSize="12.5sp" />
 
             <TextView
                 android:id="@+id/tvDayVerdict"
@@ -64,28 +64,28 @@
             android:id="@+id/tvDayMeta"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="5dp"
+            android:layout_marginTop="3dp"
             android:fontFamily="sans-serif-bold"
             android:text="Total recorded: 65 minutes • Sessions: 3"
             android:textColor="@color/text_primary"
-            android:textSize="12sp" />
+            android:textSize="11sp" />
 
         <TextView
             android:id="@+id/tvDayProgressLabel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="3dp"
+            android:layout_marginTop="2dp"
             android:fontFamily="sans-serif-medium"
             android:text="Daily progress: 65 min / 240 min (4 hrs target)"
             android:textColor="@color/text_secondary"
-            android:textSize="11.5sp" />
+            android:textSize="10.5sp" />
 
         <ProgressBar
             android:id="@+id/progressDayTarget"
             style="?android:attr/progressBarStyleHorizontal"
             android:layout_width="match_parent"
-            android:layout_height="6dp"
-            android:layout_marginTop="6dp"
+            android:layout_height="4dp"
+            android:layout_marginTop="4dp"
             android:max="240"
             android:progress="65"
             android:progressBackgroundTint="#DCE8DC"
@@ -95,7 +95,7 @@
             android:id="@+id/tvDayBaseline"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
+            android:layout_marginTop="5dp"
             android:background="@color/surface"
             android:fontFamily="sans-serif-medium"
             android:paddingHorizontal="10dp"

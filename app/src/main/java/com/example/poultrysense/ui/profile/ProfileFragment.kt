@@ -399,6 +399,47 @@ class ProfileFragment : Fragment() {
         }
     }
 
+    /**
+     * Renders the connection indicator for the AI Server settings sheet.
+     *
+     * Auto-Detect and Test Connection only set this badge for the current sheet
+     * session. Without this check, reopening the sheet on a saved, working
+     * endpoint shows no status at all and looks like the hub is not connected.
+     */
+    private fun refreshAiServerDialogStatus(
+        ctx: Context,
+        dialog: BottomSheetDialog,
+        dialogBinding: DialogAiServerSettingsBinding,
+        endpoint: String,
+        token: String
+    ) {
+        if (endpoint.isBlank()) return
+        lifecycleScope.launch(Dispatchers.IO) {
+            val reachable = AiServerScanner.verifyServer(endpoint, token)
+            withContext(Dispatchers.Main) {
+                if (!dialog.isShowing) return@withContext
+                dialogBinding.layoutConnectionStatus.visibility = View.VISIBLE
+                if (reachable) {
+                    dialogBinding.ivConnectionStatusIcon.setImageResource(R.drawable.ic_check_circle)
+                    dialogBinding.ivConnectionStatusIcon.imageTintList =
+                        ContextCompat.getColorStateList(ctx, R.color.primary)
+                    dialogBinding.tvConnectionStatus.text = getString(R.string.connection_ok)
+                    dialogBinding.tvConnectionStatus.setTextColor(
+                        ContextCompat.getColor(ctx, R.color.primary)
+                    )
+                } else {
+                    dialogBinding.ivConnectionStatusIcon.setImageResource(R.drawable.ic_error)
+                    dialogBinding.ivConnectionStatusIcon.imageTintList =
+                        ContextCompat.getColorStateList(ctx, R.color.critical)
+                    dialogBinding.tvConnectionStatus.text = getString(R.string.connection_failed)
+                    dialogBinding.tvConnectionStatus.setTextColor(
+                        ContextCompat.getColor(ctx, R.color.critical)
+                    )
+                }
+            }
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         if (_binding != null) {
@@ -1359,6 +1400,16 @@ class ProfileFragment : Fragment() {
         }
 
         dialog.show()
+
+        // Restore the real connection status so a saved endpoint does not look
+        // "not connected" just because the sheet was closed and reopened.
+        refreshAiServerDialogStatus(
+            ctx,
+            dialog,
+            dialogBinding,
+            ServerPreferences.getIp(ctx),
+            ServerPreferences.getApiToken(ctx)
+        )
     }
 
     override fun onDestroyView() {

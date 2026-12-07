@@ -4,11 +4,11 @@
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_marginBottom="14dp"
+    android:layout_marginBottom="10dp"
     android:foreground="?attr/selectableItemBackground"
     android:longClickable="true"
     app:cardBackgroundColor="@color/surface"
-    app:cardCornerRadius="22dp"
+    app:cardCornerRadius="16dp"
     app:cardElevation="2dp"
     app:strokeColor="#0F000000"
     app:strokeWidth="1dp">
@@ -17,7 +17,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:padding="18dp">
+        android:padding="12dp">
 
         <!-- Top Row: Batch Name & Active/Completed Status -->
         <LinearLayout
@@ -34,7 +34,7 @@
                 android:fontFamily="sans-serif-black"
                 android:text="Batch #1"
                 android:textColor="@color/text_primary"
-                android:textSize="17sp" />
+                android:textSize="15sp" />
 
             <TextView
                 android:id="@+id/tvBatchStatusBadge"
@@ -53,12 +53,12 @@
         <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
+            android:layout_marginTop="4dp"
             android:background="@drawable/bg_date_chip"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingHorizontal="10dp"
-            android:paddingVertical="4dp">
+            android:paddingHorizontal="8dp"
+            android:paddingVertical="3dp">
 
             <ImageView
                 android:layout_width="14dp"
@@ -91,9 +91,9 @@
             android:id="@+id/cardBatchConclusion"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
+            android:layout_marginTop="8dp"
             app:cardBackgroundColor="#F0FDF4"
-            app:cardCornerRadius="14dp"
+            app:cardCornerRadius="12dp"
             app:cardElevation="0dp"
             app:strokeColor="#BBF7D0"
             app:strokeWidth="1dp">
@@ -102,7 +102,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:padding="12dp">
+                android:padding="10dp">
 
                 <TextView
                     android:id="@+id/tvBatchConclusionTitle"
@@ -111,18 +111,18 @@
                     android:fontFamily="sans-serif-black"
                     android:text="Batch Conclusion (Days 1–4)"
                     android:textColor="@color/primary"
-                    android:textSize="12.5sp" />
+                    android:textSize="11.5sp" />
 
                 <TextView
                     android:id="@+id/tvBatchConclusionBody"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
+                    android:layout_marginTop="2dp"
                     android:fontFamily="sans-serif"
-                    android:lineSpacingExtra="3dp"
+                    android:lineSpacingExtra="2dp"
                     android:text="Combining all days: Flock is healthy."
                     android:textColor="#1E293B"
-                    android:textSize="12sp" />
+                    android:textSize="11.5sp" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
@@ -131,13 +131,13 @@
             android:id="@+id/layoutBatchActions"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
+            android:layout_marginTop="10dp"
             android:orientation="horizontal">
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnContinueBatch"
                 android:layout_width="0dp"
-                android:layout_height="42dp"
+                android:layout_height="38dp"
                 android:layout_marginEnd="8dp"
                 android:layout_weight="1"
                 android:backgroundTint="@color/primary"
@@ -145,21 +145,21 @@
                 android:text="Continue Day 2"
                 android:textAllCaps="false"
                 android:textColor="@color/white"
-                android:textSize="12.5sp"
-                app:cornerRadius="12dp" />
+                android:textSize="12sp"
+                app:cornerRadius="10dp" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnDoneBatch"
                 style="@style/Widget.Material3.Button.OutlinedButton"
                 android:layout_width="0dp"
-                android:layout_height="42dp"
+                android:layout_height="38dp"
                 android:layout_weight="1"
                 android:fontFamily="sans-serif-bold"
                 android:text="Done Monitoring"
                 android:textAllCaps="false"
                 android:textColor="#475569"
-                android:textSize="12.5sp"
-                app:cornerRadius="12dp"
+                android:textSize="12sp"
+                app:cornerRadius="10dp"
                 app:strokeColor="#CBD5E1" />
         </LinearLayout>
 

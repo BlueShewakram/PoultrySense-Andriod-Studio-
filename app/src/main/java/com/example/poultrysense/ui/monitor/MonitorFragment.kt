@@ -1228,7 +1228,7 @@ class MonitorFragment : Fragment() {
         } else {
             finishAndStoreMonitoringSession(ctx)
         }
-    }
+    }   
 
     private fun showScanSetupBottomSheet(ctx: Context, preselectedBatchId: String? = null) {
         val density = ctx.resources.displayMetrics.density

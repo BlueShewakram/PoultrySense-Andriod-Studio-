@@ -99,9 +99,7 @@ class HistoryAdapter(
                 tvDayTitle.text = "Day ${day.dayNumber} – ${day.displayDate}"
                 applyVerdictBadge(ctx, tvDayVerdict, day.dayVerdict)
 
-                val totalRecordedStr = MonitoringCalendar.formatDuration(day.totalRecordedSec)
-                val sessWord = if (day.sessions.size == 1) "1 session" else "${day.sessions.size} sessions"
-                tvDayMeta.text = "Total recorded: $totalRecordedStr • $sessWord"
+                val sessWord = if (day.sessions.size == 1) "1 scan" else "${day.sessions.size} scans"
 
                 val recordedMins = (day.totalRecordedSec / 60.0).roundToInt()
                 val targetMins = day.dailyTargetMinutes.coerceAtLeast(1)
@@ -111,18 +109,13 @@ class HistoryAdapter(
                 } else {
                     "$recordedMins min"
                 }
-                tvDayProgressLabel.text = "Daily progress: $progressDisplay / $targetStr"
+                tvDayMeta.text = "$progressDisplay / $targetStr • $sessWord"
+                tvDayProgressLabel.visibility = View.GONE
                 progressDayTarget.max = targetMins
                 progressDayTarget.progress = recordedMins.coerceIn(0, targetMins)
 
-                val b = day.aggregatedBaseline
                 val birdSummary = "${day.totalFlockObserved} birds (${day.healthyCount} normal, ${day.flaggedCount} flagged) • Health ${day.healthIndex}"
-                tvDayBaseline.text = if (b != null && b.sampleCount > 0) {
-                    val baseLine = "$birdSummary\nBaseline: Walk ${b.walkPct}% • Peck ${b.peckPct}% • Rest ${b.restPct}% • Stand ${b.standPct}%"
-                    if (day.verdictReason.isNotBlank()) "$baseLine\nVerdict: ${day.verdictReason}" else baseLine
-                } else {
-                    if (day.verdictReason.isNotBlank()) "$birdSummary\n${day.verdictReason}" else birdSummary
-                }
+                tvDayBaseline.text = birdSummary
 
                 val flagged = day.uniqueChickenDetails
                     .filter { detail ->
