@@ -449,6 +449,14 @@
                         android:clickable="false"
                         android:focusable="false" />
 
+                    <!-- Feeder/waterer ROI zones: always visible once set, draggable/resizable while editing -->
+                    <com.example.poultrysense.ui.monitor.ZoneOverlayView
+                        android:id="@+id/zoneOverlay"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:clickable="false"
+                        android:focusable="false" />
+
 
 
                     <!-- Stream Offline State -->
@@ -831,6 +839,28 @@
                             android:text="Active Flock Members"
                             android:textColor="#0F172A"
                             android:textSize="13sp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnSetZones"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="34dp"
+                            android:layout_marginEnd="6dp"
+                            android:backgroundTint="#EFF6FF"
+                            android:fontFamily="sans-serif-bold"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:minWidth="0dp"
+                            android:minHeight="0dp"
+                            android:paddingHorizontal="10dp"
+                            android:paddingVertical="0dp"
+                            android:text="Set Zones"
+                            android:textAllCaps="false"
+                            android:textColor="#1D4ED8"
+                            android:textSize="11.5sp"
+                            app:cornerRadius="12dp"
+                            app:strokeColor="#93C5FD"
+                            app:strokeWidth="1dp" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnConfigureColorReid"

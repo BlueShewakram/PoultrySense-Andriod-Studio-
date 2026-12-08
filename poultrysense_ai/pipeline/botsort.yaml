@@ -5,7 +5,7 @@ tracker_type: botsort
 # association stage can keep a track alive through motion blur, turned-away poses, and occlusions.
 track_high_thresh: 0.30
 track_low_thresh: 0.15
-new_track_thresh: 0.60
+new_track_thresh: 0.38
 # Keep a track alive longer so a chicken that is occluded when passing another bird keeps its ID
 track_buffer: 120
 match_thresh: 0.80

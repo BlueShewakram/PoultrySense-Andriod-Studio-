@@ -4471,6 +4471,27 @@ def _encode_frame_for_query(target_bytes):
     return target_bytes
 
 
+@flask_app.route('/api/zones', methods=['GET', 'POST', 'DELETE'])
+def api_zones():
+    from pipeline.zones import clear_zones, load_zones, set_zone
+    if request.method == 'GET':
+        return jsonify({"zones": load_zones()})
+    if request.method == 'DELETE':
+        return jsonify({"zones": clear_zones()})
+    data = request.get_json(silent=True) or {}
+    zone_name = str(data.get('zone', '')).strip().lower()
+    if zone_name not in {'feeder', 'waterer'}:
+        return jsonify({"error": "zone must be 'feeder' or 'waterer'"}), 400
+    try:
+        x = float(data['x'])
+        y = float(data['y'])
+        radius = float(data.get('radius', 0.10))
+    except (KeyError, TypeError, ValueError):
+        return jsonify({"error": "x and y floats required"}), 400
+    zones = set_zone(zone_name, x, y, radius=radius)
+    return jsonify({"zones": zones})
+
+
 @flask_app.route('/video_feed')
 def video_feed():
     mode = request.args.get('mode', 'annotated').lower()
@@ -6761,6 +6782,11 @@ def camera_loop():
         # Encode only the annotated frame. The clean preview is encoded by the
         # stream publisher at camera FPS, so detection no longer pays for two
         # JPEG encodes per inference.
+        try:
+            from pipeline.zones import draw_zones, load_zones
+            draw_zones(frame, load_zones())
+        except Exception:
+            pass
         _, jpeg = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 70])
 
         with frame_lock:

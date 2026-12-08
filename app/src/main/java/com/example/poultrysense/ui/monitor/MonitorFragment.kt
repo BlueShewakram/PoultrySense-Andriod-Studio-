@@ -140,6 +140,7 @@ class MonitorFragment : Fragment() {
             it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             showPaintColorReIdSheet(ctx)
         }
+        setupZonePlacementControls()
 
         binding.layoutConnectionBadge.setOnClickListener {
             if (binding.layoutMonitorOffline.visibility == View.VISIBLE) {
@@ -657,7 +658,10 @@ class MonitorFragment : Fragment() {
         }
 
         val lowBandwidth = ServerPreferences.shouldUseLowBandwidthStream(ctx)
-        val mjpegPath = if (lowBandwidth) "/video_feed?w=400&q=45" else "/video_feed"
+        // Streaming mode must show the clean feed: /video_feed defaults to the
+        // server-annotated frame (AI boxes burned in), /raw_video_feed is clean.
+        val streamPath = if (currentFeedMode == VideoFeedMode.STREAMING) "/raw_video_feed" else "/video_feed"
+        val mjpegPath = if (lowBandwidth) "$streamPath?w=400&q=45" else streamPath
 
         // 1. Continuous MJPEG Streamer (Single open TCP stream — zero per-frame HTTP RTT!)
         // Both modes use the clean stream: Detection mode draws AI boxes as a
@@ -765,6 +769,105 @@ class MonitorFragment : Fragment() {
         // 2. Server-drawn boxes on /video_feed (0ms desync); keep client overlay hidden
         binding.ivDetectionOverlay.visibility = View.GONE
         binding.ivDetectionOverlay.clear()
+    }
+
+    private fun setupZonePlacementControls() {
+        binding.zoneOverlay.onZoneCommitted = { zone -> saveZone(zone) }
+
+        binding.btnSetZones.setOnClickListener {
+            val ctx = context ?: return@setOnClickListener
+            val options = arrayOf(
+                "Set Feeder (drag / resize)", "Set Waterer (drag / resize)",
+                "Clear Zones", "Stop Editing"
+            )
+            androidx.appcompat.app.AlertDialog.Builder(ctx)
+                .setTitle("Feeder & Waterer Zones")
+                .setItems(options) { _, which ->
+                    when (which) {
+                        0, 1 -> {
+                            val name = if (which == 0) "feeder" else "waterer"
+                            binding.zoneOverlay.beginEdit(name)
+                            binding.btnSetZones.text = "Editing ${name.replaceFirstChar { it.uppercase() }}..."
+                            android.widget.Toast.makeText(
+                                ctx, "Drag to move, pull the edge to resize", android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                        3 -> {
+                            binding.zoneOverlay.cancelEdit()
+                            binding.btnSetZones.text = "Set Zones"
+                        }
+                        2 -> {
+                            binding.zoneOverlay.cancelEdit()
+                            binding.zoneOverlay.clearZones()
+                            binding.btnSetZones.text = "Set Zones"
+                            val req = AiServerClient.newRequest(ctx, "/api/zones") { delete() }
+                            httpClient.newCall(req).enqueue(object : okhttp3.Callback {
+                                override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {}
+                                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                                    response.close()
+                                    activity?.runOnUiThread {
+                                        android.widget.Toast.makeText(ctx, "Zones cleared", android.widget.Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            })
+                        }
+                    }
+                }
+                .show()
+        }
+        loadZones()
+    }
+
+    private fun saveZone(zone: ZoneOverlayView.Zone) {
+        val ctx = context ?: return
+        // Stay in edit mode so the zone can be moved/resized repeatedly.
+        binding.btnSetZones.text = "${zone.name.replaceFirstChar { it.uppercase() }} ✓ - adjust or tap to finish"
+        val body = """{"zone":"${zone.name}","x":${zone.x},"y":${zone.y},"radius":${zone.radius}}""".toRequestBody(null)
+        val req = AiServerClient.newRequest(ctx, "/api/zones") { post(body) }
+        httpClient.newCall(req).enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                activity?.runOnUiThread {
+                    android.widget.Toast.makeText(ctx, "Failed to save ${zone.name} zone", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                response.close()
+                activity?.runOnUiThread {
+                    android.widget.Toast.makeText(ctx, "${zone.name.replaceFirstChar { it.uppercase() }} zone saved!", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        })
+    }
+
+    /** Fetches the feeder/waterer zones stored on the AI server so they show up immediately. */
+    private fun loadZones() {
+        val ctx = context ?: return
+        val req = AiServerClient.newRequest(ctx, "/api/zones") { get() }
+        httpClient.newCall(req).enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {}
+            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                val body = response.use { if (it.isSuccessful) it.body?.string() else null }
+                if (body == null) return
+                try {
+                    val zonesObj = org.json.JSONObject(body).optJSONObject("zones") ?: return
+                    fun parse(name: String): ZoneOverlayView.Zone? {
+                        val z = zonesObj.optJSONObject(name) ?: return null
+                        return ZoneOverlayView.Zone(
+                            name,
+                            z.optDouble("x", 0.5).toFloat(),
+                            z.optDouble("y", 0.5).toFloat(),
+                            z.optDouble("radius", 0.1).toFloat()
+                        )
+                    }
+                    val feeder = parse("feeder")
+                    val waterer = parse("waterer")
+                    activity?.runOnUiThread {
+                        if (_binding != null) binding.zoneOverlay.setZones(feeder, waterer)
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        })
     }
 
     private fun startStatusPolling(ctx: Context) {
@@ -938,12 +1041,13 @@ class MonitorFragment : Fragment() {
                                     val frameWidth = payload.frameWidth ?: 640
                                     val frameHeight = payload.frameHeight ?: 480
                                     withContext(Dispatchers.Main) {
-                                        if (_binding != null &&
-                                            currentFeedMode == VideoFeedMode.DETECTION
-                                        ) {
-                                            binding.ivDetectionOverlay.setDetections(
-                                                detections, frameWidth, frameHeight
-                                            )
+                                        if (_binding != null) {
+                                            binding.zoneOverlay.setSourceSize(frameWidth, frameHeight)
+                                            if (currentFeedMode == VideoFeedMode.DETECTION) {
+                                                binding.ivDetectionOverlay.setDetections(
+                                                    detections, frameWidth, frameHeight
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1225,7 +1329,7 @@ class MonitorFragment : Fragment() {
         } else {
             finishAndStoreMonitoringSession(ctx)
         }
-    }   
+    }
 
     private fun showScanSetupBottomSheet(ctx: Context, preselectedBatchId: String? = null) {
         val density = ctx.resources.displayMetrics.density
