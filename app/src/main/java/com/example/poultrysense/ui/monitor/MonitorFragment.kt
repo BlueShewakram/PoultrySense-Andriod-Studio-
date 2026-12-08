@@ -657,7 +657,7 @@ class MonitorFragment : Fragment() {
         }
 
         val lowBandwidth = ServerPreferences.shouldUseLowBandwidthStream(ctx)
-        val mjpegPath = if (lowBandwidth) "/raw_video_feed?w=400&q=45" else "/raw_video_feed"
+        val mjpegPath = if (lowBandwidth) "/video_feed?w=400&q=45" else "/video_feed"
 
         // 1. Continuous MJPEG Streamer (Single open TCP stream — zero per-frame HTTP RTT!)
         // Both modes use the clean stream: Detection mode draws AI boxes as a
@@ -762,12 +762,9 @@ class MonitorFragment : Fragment() {
             }
         }
 
-        // 2. Detection Box Overlay Poller (Detection mode only)
-        if (currentFeedMode == VideoFeedMode.DETECTION) {
-            startDetectionOverlayPolling(ctx)
-        } else {
-            binding.ivDetectionOverlay.clear()
-        }
+        // 2. Server-drawn boxes on /video_feed (0ms desync); keep client overlay hidden
+        binding.ivDetectionOverlay.visibility = View.GONE
+        binding.ivDetectionOverlay.clear()
     }
 
     private fun startStatusPolling(ctx: Context) {
