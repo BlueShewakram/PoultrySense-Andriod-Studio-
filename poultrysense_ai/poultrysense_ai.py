@@ -1762,6 +1762,7 @@ GEMINI_SYSTEM_INSTRUCTION = (
     "- Distinguish between physiological rest/sleep/standing vs pathological lethargy/illness.\n"
     "- Normal rest/sleep/standing: smooth plumage, bright red comb, head upright or tucked, resting in flock proximity, alertness.\n"
     "- Pathological markers: ruffled/dirty plumage, closed eyes, drooped wings resting on litter, hunched 'sick bird' posture, cyanotic/pale comb, solitary isolation, inability to stand.\n"
+    "- Ignore livestock-safe color paint/markers (e.g., red, blue, green, yellow) on the feathers/back — these are harmless farmer ID tags, NOT blood, wounds, or illness.\n"
     "- Correlate with climate: Temperature >30°C causes acute heat stress (panting, wing elevation, lethargy). Temperature <18°C causes cold huddling.\n"
     "- BEHAVIORAL POSTURE RECOGNITION GUIDELINES:\n"
     "  * 'Standing': Bird is on its feet with head held upright looking around at surroundings. Do NOT assume it is pecking or feeding unless the snapshot clearly shows the beak in direct contact with or pointing straight down at the ground.\n"
