@@ -1,0 +1,290 @@
+[
+  {
+    "sample": "image_4_walking_white",
+    "image": "C:\\Users\\Blue Shewakram\\StudioProjects\\Final Redef\\poultrysense_ai\\test_samples\\user_chicken_4.jpg",
+    "detections": {
+      "detection_fps": 3.0,
+      "detections": [
+        {
+          "anomaly_score": 40,
+          "anomaly_tier": "Monitor",
+          "bbox": [
+            155,
+            63,
+            552,
+            353
+          ],
+          "behavior": "recumbent",
+          "class": "chicken",
+          "coasting": false,
+          "confidence": 0.92,
+          "critical_immobility": false,
+          "gemini_summary": "Gemini: The ambient temperature is 30.5°C, which exceeds the normal thermal comfort range and triggers heat stress conditions. While the chicken's plumage and comb appear healthy, the low motion and stationary resting behavior combined with elevated heat suggest mild environmental discomfort and heat stress.",
+          "gemini_verified": true,
+          "health": "Monitor",
+          "health_detail": "The ambient temperature is 30.5°C, which exceeds the normal thermal comfort range and triggers heat stress conditions. While the chicken's plumage and comb appear healthy, the low motion and stationary resting behavior combined with elevated heat suggest mild environmental discomfort and heat stress.",
+          "identity_confidence": 0.99,
+          "identity_id": "chicken_0001",
+          "identity_label": "Chicken #1",
+          "identity_reliable": true,
+          "isolated": false,
+          "motion": 0.1,
+          "observed_sec": 70.0,
+          "persistent_alert_active": true,
+          "persistent_alert_state": "Needs Attention",
+          "reason": "Monitor",
+          "severity": "Medium",
+          "stationary_sec": 71.5,
+          "track_id": 1,
+          "velocity": [
+            0.0,
+            0.0
+          ]
+        }
+      ],
+      "frame_generation": 2044,
+      "frame_height": 477,
+      "frame_width": 641,
+      "paused": false,
+      "updated_at": 1796304062.621
+    },
+    "status": {
+      "active": true,
+      "alerts": [
+        {
+          "anomaly_score": 40,
+          "anomaly_tier": "Monitor",
+          "behavior": "Stationary 22s • Resting 100.0%",
+          "chicken_id": 1,
+          "climate": "30.5°C • 68.2% Hum",
+          "duration_sec": 21.6,
+          "farmer_action": "Check the ventilation and cooling systems in the coop, ensure clean and cool drinking water is readily available, and monitor the flock for signs of panting or severe heat stress.",
+          "gemini_evaluated": true,
+          "gemini_failure_reason": "",
+          "humidity": 68.2,
+          "model": "gemini-3.6-flash",
+          "reason": "The ambient temperature is 30.5°C, which exceeds the normal thermal comfort range and triggers heat stress conditions. While the chicken's plumage and comb appear healthy, the low motion and stationary resting behavior combined with elevated heat suggest mild environmental discomfort and heat stress.",
+          "recommendation": "Check the ventilation and cooling systems in the coop, ensure clean and cool drinking water is readily available, and monitor the flock for signs of panting or severe heat stress.",
+          "severity": "Medium",
+          "snapshot_b64": "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA4KCw0LCQ4NDA0QDw4RFiQXFhQUFiwgIRokNC43NjMuMjI6QVNGOj1OPjIySGJJTlZYXV5dOEVmbWVabFNbXVn/2wBDAQ8QEBYTFioXFypZOzI7WVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVn/wAARCADqAUADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDzstSqxz3o256VvaJpc5VbqLDjB3LtzgGlJpK7NKdNzdkZ0NpczKpihkcMpYYHUZxUTQsGIYFWHBB6iuzij8iLEcbAdQo6VS1K1uL4QiKBpJyx5VecY7/pWaqXdjqq4P2cOe5yu0qeacX4rbm8M6soybGbHsM1jXVlPbuVljeNvRhitEcFyuzbjUqRbhUG1geRVqFuMGh6DE8rBqRDilY1GWxSEyQnc2KkSLiqyvhuatRyjHWh3QMrSx9aYkeatsQeaRcDmmK5AYyBSowWllfiqxc0hl0SgdKQyZFQx29xJC0yxM0S9WA4pFbJpisWYl3GrflDHNU43281Kbn3pEiSQrnio9lDXFIsuTQUkI8WRVdk21ox4binvZ706Uri5ilAFwKlkQAZFMaFo26UpYtxTEyNSc96c5+WnBMc0jYIoHcg3c04dKcFFP4AouMhZsUwvRJ96pPsk5t/PETeV/exxTGMV+alV6rDrUyAkUmhNFqOQd6sCQYqrHFk1ahtJZ5kihQvI52hR3NZtED0JYgKCSTgAd60o9FvJo1Ypjfwq9Wb6Adveun0bwxHZor3JDuOXP8Ae9h/s+vrU2p65b2KtFbJukIxvXgD/PtVJWKjBnHXXhzUrWMyPbkgcna2SPris9G213mm6he3lnKy7Zio5Vev68Vw7oHldgNoJJx6VV1YmpGzsY+n7GvoFlGYy4DD1Ga9J0uO3aPej4+fJUHAB9a8ytA32mMopZtwwo713dnZiHDHI3fN1zioqHqYS3K0zVsdOiUm4mncx/wrnGa1I9WsIeEcY/2RXL3N3NKhjUkRqNqg9/rWQWvI7kIVUIM5Y9TSi7bDrNzfvHpsN7DOoaNwwPeieCC7Ty54UmT0dQa5HRIbq5fcZPJUdyM5rqw3kqm9wdxwOK2i7nFVgoOxhal4J027DG2D2sp6beV/KuI1jw/faNJ/pEeYu0qcqf8ACvW4z0Ix9DSSLHIjRyrvRhgqeQR9KpmWx4j944FI0ZA9a7DxF4UazkkvNPUNanlox1j/AMRXM4wDkVm9AuUGGDSLIRUkwBJqtzVFFpZM1IG4qmDinCQ0hWJpBkcGoNhqeM561MqBu1AXsbOjow0sFmLApIAOyf4k1ziZAFaHkELxkD0Bqs8eDRcVyMvTAxJ605lNCLQUIc01WINTMvFQleaALlrLhxmtqCRWTBrmlyDkVcguWAxUtESjc1Zo1Y8AVTeIA0LdYHJqCa5HrUu5KTJVAwaqzcdKatxnIzSO4YVZSRGXIpplNPKFqjaMg0FCHJrqbdGGgHcxfdb8c8AemPWuZQVYVsDAJx9aG7A2RpESRVpIcCmKwzxVgMABWUpMhthCDv2gZJOAPU16N4e0hNLgEsyhruQZbj7g9B/WszwpoISNdTvI/nJ/cIew/vV0xeNW+dsv/dUZpbbmsIdWJegzxmMZCkduprHTRIknea4ZPLBJ+Y5OPc9q07m98tC4iwAOrHAFcbrTanq2QrM1sOiKu0H60rm3Qnv/ABXHaTpbaKimJCfNkxw3sKtJZ2euaf59pHHBdjkovfHauRFs8bYYBce/T8q6LwxbvJcFUuNqEgsAOvrVPXYhxurMn0nTtN0KyU3e2S+lGXI5Kew9KqTXtskjeVCzt2y/JrlZr24nd3klYs5JJqBZHjbcGJNU4tjhU5TtrW+VwY2thkHBGckVditrd5OFGfbFclkXR81XKlh0Xip7W5v7eTbHKWA6B+f1qVJLc7pUZzXNE7Ce7h01FJA8zHyqDWXZ6leanqqLNKCiEsFjGAuPU/lUduq6xI08q4lhAVsHitaxt4bVyqKCz4DEDFbJ32OWXLFWe5v7yBmmmXnIUN9Oop4Xgd6Y8S5yR16EVZyk0cgI4wVPWuJ8Z+H/ACwb+wjAT/ltGvb/AGh7etdgAFYZyD2YVYAymGAKkYwRTtck8NIJ600R8123ivwt9kY3tih8g8yIOSh9R7VyIj5rNuw+ZEfkjHSomiwauZAFRsN1TcdyKMVbgHNQqu2pVfb0obEy4zjbiqbsCTUcsxxxVcSGkkxKJM+BUW/FBfNCoXqtiwMnFM3U9oiozUJ600BIDzViJd1QQxFzV5Iiq4ApN2JbK0oI6VXYP71oMuTzTXjG2i4KRnDIPvU0YzSSphqfEMVRRYXAHNRSEdqftZjhQSelPl0nUI1DyWc6q3Q7DzU2EVV604k1ctNH1G4OIbKdyP8AYIqVNJvTci3+yTecTjZtOadgbM+Iktjk5Nek+FvDMMVpFeX8Ja5J3JG3RR2yP1qTwz4QjsQLq/RZLrqqdVj/AMTXWFe9TYaXUryQiT73QdB2qIwjsKtO20cDNR545qGkzRaFOSzWQjzBkA5APQfhUVxZBomVefbFXmfb0IqlcXXRd6rjOeazaRabOTm8PXIkywCxk/lT59V03w/G9vaxtNeMuGYjAHuT/QUuqTQJdiZrlti/eGSy5/r9K5DWYZINSl8yXzt+JFl/vqehrSKujOpJ9DPDUFqizRWxmWYLp4GJToeo9asnVH5wu0HrWcM0YNS4pm0a04qyZ6B4YRH0+VoyDv6/nW9BH++PHyEZH8/51yPgiXd9ot93zff2+1d1bhQ3ToOtNaGTberLOSOnXqB60nmfLux8p6j0pk5/dKA20jjd6elN8zdjcQr4+b0rQkmDLjAIIPY1II2IG0kfTqKqPGQocjheWx6etWYmDbjHICR+lMROVDKQyggjBrhvEXhN0ZrnTE3xnloQeV+n+FdysgIHIz0z70x5Yo8bxsDHAI6ZqWriaPFJlZHKMpVh1DDBpsfTnrXr1/pljqGEurRZQePMHH6islvAWnGQFZ7hE7qCD+uKnlsNM84br7UiqWOBya9bsvCWjWmCLXzW9ZW3f/WrUjsrOAYitYUHsgo5R3PFTaT45hkx67DSx6VezqzQ2kzKv3iEOBXtxVcYCj8qi8uTJA2hfyotYNTwp4njfa6Mp9CMVNCOK9nnsILmMpd20VwD/eUVVh8L6JEcrYR5P94k/wAzQ43Bs8p8ln4VS30Gant/DerXZBhsJip6My7R+texw2ltbqFhgiQDoFUCpSc96FGwkeYWfgjV+N6Qx/WTP8q1IfA96xAlnhQdyuTXd5Prilz70cqC1zij4BBHN9z/ALlVb3wFdK3+iXMci+jjaa9AzxRT5UPlPO4/h7cyMPPu4kGR90ZNWY/h2qy/Nfkx+yc13eeaXJxiiwGFpvhTTNNkWVI2mlUfekOcH1ArcwMAdRSE0ZxRcdheBwBxRxnOBn1pM801m9xSuOxJ2pjHikJ4qKSQAYzUNlJCYJORSNx1quJiOC1DXA+tZaF6lPVZLuGAvaQCYjqCcH8K5O81bzpdk8BVzwVeLkH6iutuL+JFJZto6ZrMu7aC7iF0AjFG4ZTj86VkUmYto7284eYLHAACS4+UfWud1kebes8Lq9qpKQlegXrj8ya7E3caQPDM73XmfK0SkFT+PauO1a08gxOsIhEgLGPJJQdsk+vatoxsZzdzGoHWpGjwaaAe9XcgkjXPapfKB+lNjJAp3mY61DuRc6DwamzWnK94G/mtd9Bxwe9ee+EZd2vRKv8AEjg/ln+lei26YBzyGGKqPmMW7AkjZM4aQED6ioA4uLZJl4l2/n61PKmZA39wZH1rJWWaCOF2AA80h/of5dau4WNS0nWYllfdGyg4FTyBY1MsWFDjkH1rLgH2a6Lqv7hV3Ajpz1Bqe1YXC3FmQVCHejA9QeR+tAF+NUuV4chwQSFqZLdFQxklgTnmsHbPppiuGmL7X2txgFP8a3lkDgSKQVYZFO4CJZpHxEfL5ycd6sk4zUHme9KrEmkBMGzwKDTUVVycnJpSaYCAHOc0pNRs3PWk3UAPJpjPtHHXNNJJxg08cUAL5nHcc0ofNRluccUiEHIoAmDfQU4EbqoyO6OFPIP8VTwsc5PI/nUsaLDcY5pCcCmOc44wMVGSRSuMnBJ+lLuqFGIFP30XCw4HmnZqLeM05GzUsaFaoJeCpHryKnY1GR61JRDPcCJMk4A71mPqCuMgg5PFWr9BJbuPbiuSg1ARbo5fmulfasYByfQgVlPmKjY6JCW5bqf0qvdXBgVnDAqoyeelcrrmqXQuRFHL5ZxhkXqD71RtY73zVl8xw3qcnj6UuQrmOsstVh1CH97A0canHmNj5vpWTcLDa20/kkyxi5yEQEZ5HH5061kWaCFCvlvFIR02qTzz9OaNQki0grHO24yyGUYHYnH6VvGNkYykTG6uI9PckRxv5ilQFGVBI4J9abczN/pxZVYxRiQZGcnB6/lWbNqVl5VwscjEySK5JB55Xp+VOuNTtJPt+yQ/vogqcHk4b/EUyLnPGLNRtCQa0ViPpSPFgdKi5iplALgVFIDVt0IPSomjJ7VaLTLnhecweILRucO3ln/gQxXrMQxGK8f09Wj1C2kXgrKp/WvXweOOnNWi9wOdtVGtgJnLHdHKANh6A+tXAMjFQXUbyW7BCQ6ncMd8dqBlHyJtPtWWI+cqtkBuu09RV3T7eWKeZmwYXVSnqPUUro0toCVIJXkelXbZBHboo5AHWgCBYckrIQ65yAR2qSGFbeARqTtGcZ7VLgbiTxTWPpQA0ICQalUBTmoN7DgjAHek80k7aALCyhzjjrilOapj5GyTjBzUhl96pMTCYHB70yJ9gPOR/Kgyg8E0gC5xmpYxwl5NSrJu69arScsqjp3pFyp9RQmBaL4OarxM6TPESTxuU/0p+4daMjIbuKdwsTI4cYIypFKP3bbTyvY+lQAbY8A4G7P61KWDjB5zSvcCUtimFuabFySGP0NPMYzyallIUkgc1HvOalY8YpE256VLGmRgOxyBUsYbd04qTNJu5pWHcUmo2yae5GM1VknVTgnmpbsMSZQRisPV7Ty45JbVVW5cbPNxkqvfFazy7vpVa4cOhBoUgaOc07QYomMsu52JzlutXp0VGGAB2wKugERgg44qqUUygnr6daajdkylZFiwtEVUZkBYtkAjp71y/j9kGqW0a53rES34nj+VdfHPFawtPOwREHevPNZuW1XVJbraVViAoPYDpWstFYyv1M1TxSgHNWUtvapVtiO1Zk3NZbbAoe346VcVak2ZFRzGFzGe0yelJ9i9q1zHQEpcwcxlxWex1bHQg/rXoELZQjuQMVym0V0FpNuiibPVQD/KtYM1pu7NINzTkIDE1CTx7iiOVdqg9a0NiyzDpTQxQAe1RPKpGTUrEFcj0oQDDKTweKY8xHqfpTcjexNNILMR1FADkcu3J4ocFGz27UFkjUDqSelBbjB5HIosBC7h8buCOQM9aiaZhkHPrmny4wMdqryE529f61DZSIhO5Dt6HAq9E+VBPBqsYkI6Ac5pDJgkjr0xSuMuiQFi2e2KI5i8SnpntVDzDnaQeacXJ+62O2KfMKxZMxLL65waesjNjAqrBh0yxwelW1OOAc0r3GSCTHB6CpFYEjBqpcPhckH6ioIrnacGpcuVj5bmqc4+XrTlkYryORVaO4BHrUnmLznrirUkybNE4JKZxUPmMG6UNIFQdTmojOD0pMaLgk4FIJMmqRlKkelPDnAOOtYudmXYuMwIxWZdk+aAO54NTs7E8c1XuAeCR0IzSvzDtYUA4601o89TxQXBXcpyKhklIBpJWBsjupRFHx2qC0dXcyPwo/WlkG5WdlBCjOD3rPkuGl44C+grpT5VdnLUkGtT/bHWNP8AVLyfc1kfZAD0rVUA8mkZR2qHK+pjczhb47U4QVc20oSlcLgpxViKGaZC0aZUcVVrT00osYYuM7+jH7vHWskzNFAHNIeKaxO9vrTSSaLiY4NzWlp0gMLKx5U8fQ1lYNT2svlS5J4PBqoysyoSszeFwFHJ5H8qmWRXyAMHqKzpCGUAHB6iiKdiCu0hl5/Ct7nai4zlYSCDuBq4pJgUE4bHNZsTCVSxbnpTXuW245yOAaaYFiSQqSS3PpVZ5mZ+GIUe9V3nxgMpyf1oikEYJYH2GKLgT+dnuxHrSyXixpwxNQC6hD4KleO9J5VpfKY47hSB1KtmrsSjWWDemFlDOFyaQ+W3kB2VCELHJ57VPa6YluoVHJG3kk8k1HJpMd1LbNOgdYk456nioaKRVklgR4cy4jlztJ9hmoN1oSGW5BDPsP1zjH6Vrtpdu5gJiAKE4A7cYqBtGt9gGzpOZMe+4mpsxlQiMJKXfcFYAfTj/Gq99i0kGCWUjOfStSXS4zHMoXhmB/l/hSXGmQvOGZQflxUtMpNGKt9HKoG7GOhqZLwdNxJ9QDWoumQgYVQKlSxVCPlFLlkPmRkm5cno7fRTTmdZR+8RgfXFbywJjG0U8W6/3RR7NsOdHLxNcCYhI5Ag6kjrVrdI3zlGUrz9a3TCvQiojCA2McVPsmth86ZnvI3lgnsOaoJO3mMHG0YypPetuWzR164rOutIaWM+XKA1PlkF0TIf3e5qmtpN8QHdeKx1eeE7JsnHFTxXJba0anPT61lLTco1mfbUUwYxF8cGlALD5hipHMcdsSTk7fWkmBTijSP5sdeopkuBkj8qpy3eJAN2M1DJcB5CC+AK2hqZTdkWATIrgjK4rJmDCQ9MDgY6Vdlvo1gEcADHuSKovK0hy/Pt2rSo42sccncRWIpd2aVcGpNoxWIiEGnA0jZBpm+kAuDTsY5pA1DP2FKxA4AUECoGZ1NKWbbTsBJkUhqEFiaUNikIvJIRCO5BxipIbl0kG5Tt/pWekmHwx+U0pklikOPmTqfp61smddOV0aTngtCwweQKYZw4wxwwqv50Z7lT146UwSGRwpXcp707mhoecuB0yO+K0IkhkjBKgtjp6VhiTyhtK81ds50eTeGI4wQTTT1Bkt7Y2tzEySKcH0Nc9/YYtJC0Msm327V0pfrkiq7uPqPaqchJFG3vryBgpvCwAwA1a9vrDqnzuGI6AVHa2qy8soPvir62sQ/gFSnIrQfBqZeVEcbS3Qg5q8JCRnPXmqCwoGU7cEVKfl4UnFUm+oi8jA53EilYAtkDiqytk9c1Nu+UUwJAPalqPfQGzRcCSgnFRliOvSgPmlcCQtmmscjNMPWkYHbgUXAVmHBJprMOoqE7jlSKicyKQKTYwuo45EyRyO9ZmPIclfxFaEgOMZ96zbhsuMcnOKTSkgTsX4ppGj+XBqpefaHUhdq+pqxCNoHJG4VBOHD8dM8j1qFSTG5nPzQXAcsHR8e9QiZzxnH0rbeBPm3Dg+lY0kaxyMFORnirlHlWhy1JNgM4p3NNDcUBqyMiUE1Mh6ZNVhmpB0FCAllxiqxcL1qZ/u81DsDU2O4ozR0NWsKBjFAiDDNQSQEg9qVkDKKlMYHaoz8ooER4AGKhfhuKtIm45pjRfNikBCoz1qdT5h25w6jj3pnllWpGGG3Dg+tUnYqMmmNfLKCFyy9qWObK7VyjjsanASZlYMFkz8w9fpVa5j2SkkEpnlh2rQ61JMlIjlRWdvm74PShboR/Kqk+9ZlyCjZR8ofSoPN2/wAZI9KXMUbqX3zZ3cVPHcpJJgAVzG9s7g3FXLO42sSDnjpSuM6+G6XACkA1bWR2HY/SuTiuud2cGtS21AkLz07irUgNtGPXNSCTdweap+cH5GCfUVLG643U7hYscA5GaPN5ApiuGpDtzmlcaLKsamUjGaqqwJFTdsii4EjOMe1Ro2ScVXklI7UsEnJz1pc1x2LQJzzSF+1NZ+OtQsS2cVVxDllBk/CkmkGM8ZrOkmMJY9ahe8WTZg4yKOYVi7PIODms+WVEmRhyM81VkvFdym7HFQK5eY7G/D1FVuQ2bnmoUO3pjpVOW6OC54A65qJLn5CrJhgcA+1R3uBaN6kZHvVJWVyJyIJ9SAyqHIP6VQaQN3qrtbdUwjNc0ptnPe44sBSh6UR5p3lhe1IADkiniXFR9+KayE807gPaYmiOQbsZoWMFeRTDHhs9KTYFt35pyzbRzUOCCAetEwxipEWPOB6VFI5bpSIFCD1NNkzH7g0AOjcqeelNeTEgwaZI37vPSoFfHPXNOwi1LJ6U0SApk9arg5bkkU7I556UADtnp1qaC52fK/zAjBB7022jVp4w6lwWHy+tWdTiiTyWRVVnByFPHFUi4trUpy2ysxKD5evHaqE1uY2HTnpWmsmyTdGRggZHY0kuS28Jn1UU9GdEaiZmrEWyBj8KkjtZA67e9aNrFE7syIUVv4W7VaWKJcbXBPtSsbXTKL2sgAwOlRiYwkfKQR1HrW9sVlBz1rOvLZfMyTnPFIB9rfYXbuyByPUVqW06yIPm571zjW7QtkAkVJBdMjFRk07gdOkmB1zQZx2NZEN8Qfm6VJ9pQ8jFJyKRsQy5fFWxJxWFFcqMNmrsdwHUkGkphYsTSgVFHKCWIqvJJu5PSltHUzKm3cDnii92MumXcuc0GYIp5qpqLrBs28BgDgHgmsa41BkhOWycVSdmSy1qFwBuCtjuKqpMkke1vlOMAjsaw5L8vkHufWpYZwxwT07Vd7mZbZwM5A3dvep7UkEN61VRGlZm6gVbRlRQG6+laxsZylYszNhd27LbeBVV5GlADc46U53GNxORUSzIvNZzm27IwbuN8nDZPSphGNvFMadGAo80Ljnis0hCcqcYp6jcOetQ+ePNxUqSLg0JAMYAVLFtKmmNtINNiQ4LA8UcoEhwOBUMo+bFXbII0/Kb8KeCcAe5o1GFFuiEAHAOBQ0FhkcXmyRg8YPNJdQkOVzxnGabY3BV9z8hs0pZlcuzZDDIpXVhEOwxuR1xUbSmRtp6irTS4fdgEMBioZyokBQDJ61L0ASYExjA7U2G13pkHBqxGweNg5AIprMYyQPmGOorSwivJGIiwY5PY1HsIwx71I+9IRkbyetMMZcKwYgZ6VIx8MjxTI+BlDkZp99OboRn5VEecAD1okUIuD82RRNbfIrIDjHP1pvYLleEAheoyeamHysQDkVDtaOTbTtpj+Yck9am4ibjdlqkiTIJQkY6kVU83nkGpVLFDg4U1XMWpNEjXTtlVfdznmhZJWLGeVCh7Yxiqu0Qtn1pkwMgO/hT3ovc1hVd9S8CJIzhwcHselUyQJN2cEVVSKSKTMZINW3illXLAZxSZ1LUnEgcHsfaoJGkHK8ilSCVVzjimsJITkj5aloaHJK/djgVoRXbgqvbvVOR4TDkEZIqj9qZXKKCcjg1BRvC4aVCTwoFV5NTaxkDqQxU5Ge4rHm1Ka3RoiuCazJ7mSeTJPbGK0itCJM6K+1wzgbsZVcjHcdqyJb0yKexIqqsbOoznAqzHbFiB1NURcgUbiSau20bM2R1qaKx2/exWlAkcK++KtJGUp2ERtm4YwSOg6VAspeRt3WlmLM5ZeM01Iiy7j1pSl0Rg3cc5OCM0mNygA5p3lhgeoqNUaPleRmpsSOAKjkc06WIlVZjgAVIWzhvSluGWWEdsVSArPgsrCpV5OBSoivGpH404EJ2xQhiMGANJHcFYynentKrDHU1EUHmbhwadwsLDcy28hZADuG0g9MVZnmeVxI4AOAOKqMyq689+acWYybTzxxSGOVHYu6HgHkelDOSpXG0LTrKRCsyg8AnBxSShmQNJtO5sDBrNx0EIG3q2GACjPNJIuJVKHJcYIp3yrayAKMKvJ7k5qq8yrKrIctn8qGtNRFraYxkjIIx+NNE4jJz1waT7R5ijd95Tz+VIYt8bseOc5p37ARQXEjuRt+UjbmrtrtYsSfaqkCrt4BBQ8571bTbGzHZknkChASkCMDPJA4FRzTY+XsxH4VJcSqyrldpPH0qGSIJly27aQ34VTYhkcXmSF3OBzip0RBx2xnNVpZcOJCPkI4A7GpiW2AxjqM0lYLErKgRTgc1WdcNjOM9KkLFWIY5z1I7VHKoZ1Kn5R0NDGQvGX+vvS+XlQhBLGn7gGy/GfSpYtrsCh+Y9KEBSUPHKUkBxWgVy4G4bcDFJ5g8wlgCUODUTSDJPG327U723NI1GiybpPMaHGCOh9akitzOpUDLA4xVaKxfUJAqDaD1b0roEjisbbYh+YAbpD1qJSOum+czjpsUS7VQSTt1PZax9SuLWwzHCBJOfvN6VZ1LVTJvtrPIA+/J/hXOvA7ynOQO5PU1kopu7N27LQhy1zISTuc1ehsEwpJyx6ik06KOOdZG6Hgf41fIAkBXsc5rfpocNSbuEVioQ5wBTlRY3EagbvWnS3SFYwvRhyfeq7He2CdrDkUbGXOy3Iu2HHVjUcWUbLHIHBqC1Z5J9rNnGanIVXK7iSeMCptckVFEisxbAHQUkecYPFMjHzlRwR61P/qiolHWqSAcmMHPSmBTzg/LSLMhU56dKcioW27iMDNUA858vAFJGm8qCvGeajeVUUbX6nHNNFwV6HoeTSugJ3RYyXXhc4IpyKNzFjkdaqy3BkVdo+UH86d54AOehXmndDHlY1lBBwDSO2x8MPcVTEpOSwOMcVIH80KXJ4GMUr3QhJdsuWXgA1LG2eS4GKhZo1QqoP3hUczbwcLjJxikMmLBoW8tipJ+5inJl1TzWCGM5IPvVG2EhjkkHSMYB9Gq9ZQy3kKNGVG0kfMfvNikOwyKcG3u3AJDY25/Go5YFjELswAYnpUaMEZtx8vcudnrSsyNIFcnEecj1J6Chq6FYnWMSBhnaB8xohlIHzHCE5J/kKhEwaVduQuO/THekyZisag7VyeelFrCsWolLlJCcgcMQPvHt+FTTzEW5OfmHf2qtFK8WzsMAZHOaZJKZV2EggEs3H5frVbILFsYaJS5PKkrup8cqPhAx+Zec1UhZpbRjuPmFlJPr2xTnlEQchiSOmeRSCwsTKs0XmLkSZKe1aLuqhH4B+7g1iecEjjkmOXT7gqV5yclyNqEcep600Fi44aRZABjA6VA5aIwozEAkqy+noaVLpEcbifmX16VA8yzsJEOc9z6UdAsSo5dsqRlVJAPeljmMnzIcbOQQOtVU+WTCuGI7elCTCBiA5IJyB6VAWLCzKZGGBu3ZrS07SjcMZJCwjzz/tfSoNP0ia/CyKVWEHJJ+8QOuK3pLy3sbN227UiXATvRY3pU7u7FluYbdfKt1AwOvoK5jV9Ve4k+zwOfm4LVmanrcsrSeS+EY8jHIFVIxcJJC5XjtzTUHuzqbSVkdHbwwwaf5gQ55AzWXK58hf7z8n2q/PdJJZqoOGxgr6MarwuizHIzxsAI4xUWuyJS5YjFY+SIwNwU8Y60+J3JVOQQ2OakhZVjfDdMgkVH5scJRhgsQDn+dacpxb6kQRhlGOCCcUpikcgrktnGKWC5Ak3MgYYyCe1WIrhFkQjox3Hj9KajcCNd7yIFXGwfNjvVhwI2LAj1yDVd7g7nIOA/zbu9NMg3Bg4K7NxxRy6APWQs7s4I5p3nme8UMC6jjA5NTWhjlu/JlIVSc7unStBbSK3urWe3B2PLhg30NCTQ0jHbIEqIVXk/KwO4UyFixj3kjcMcVuT2lm91I8js00spUKp6ZHf2wDUFtp1vFJdPIzYikCAjsDg/1pcrHymYluHlYbwyBeCPXNEUTpISfmj6CthNPtFnuY1LiQJnHb2pJNOhN0kRLBRFv2Z7560WDlMa4by40K9OQaZG7b9jqcE4P405pUZV2n5BwQ3bmms6JImeXYqxz6E9KVhWLk8ARY3XLDHI9DUOyTyTKTznGKka62xsvygrJ27062Idps5IYgr3/CqdugrFLe0knT7pGcVPLs3ZXoBmnElmDL8oB5A7ihE8xd33tw/IVNh2IpGD2gCKq7c7sdzjFXdBktreAGV1WcPg5H8OKyIiTDLk54P9KE/1Z/3abdhk15uZzKWMhB3HNRhwq8jLyfP+dW7IZt2B5BU5B780y6VVdyFAIYgEDpSYFXG3cqj5kHzfX0pYZJnkEUeTkHPOMUkv/Hup7mTk+vFVoyRKQCQMj+dUh2LrOR95iWzz83epLa+VGMbxI53YyR0HT+dMjAImJGTuJ/WqtsP9Km/3qLdRWNd/LSIlZASQMY/hxmqDShECA7tvzYA+9TZCfPYdhEcfkaqMT5S89z/KqaBIlkZZMqpyCeCfSiVi8KNknrkA/hVZOJT/AJ7VM3ES49P6GpKsSySbVDYBfAPPQcU1lMZ3RsSh6HNLIMq5PJ2VKP8Aj3j/AN0fzNVYLAsctvuyu9CPvAcGoojuuA7H5OuT39qvzEi2gwSP3wFZQJ+YZ6OcUrCR2OmapFY6PE0e0yyB2k3Zyzdh7VmajdEWiW8wIuJeW2/wk1RH+qth23D+lMvyW1M7iTyOv0FDN4vQyLeIPclXzgenrW3p1ukxWOUbld8DB6DBNZTfLNKV4wxxjtzXUwKBCCAARKv8qciW9Uc9veO9w4JAO0t1HtVlFd4Sdyjnjmo7jo/uf6ig8RuBwPNPT8KQVGNkbYxXp3znrUbMH2pyrE8E9KS9+8fx/nTP+WdsfXP8xTaM7E0bllMZ6jpx3p0LySKY1ByMd6jQnzByev8AWpsATTEDkSDHtzQKwLuGVI27emepFN3mGR2AAVyR16VPc/8AH2n0NVrv7lRfULGzpaw3d/GZEDKgypPc4rbcvtt/OK587BC8jHNclppOJTnkHg+lK8sm0fvH9evfFCZSOrRCjvLFsMry4lLdQvAI/lVafIi1AHPMyEfktYTSPvA3tg8nnr0qKCR2uJVZ2KkdCeKaYzoyx/tC7JHzeSo/nVlgzTRyY+UQYPPU5HauYhdjOvzN/rCOvbFbGkkmZ8nOAB+lMZgKqtARjD7yee4zTHVjOI3wWPIA/h5q1tUT5CgEo3b61VtjmdieTxz+VK2pA+MM6OdmI8YBwcZq7DK1tGoRuWOee+KJmJZlJJGw8fhVaYnjn/lgf/QmqZLUQ1ZSJJAThdvb/PvWjDIERjw37vKrj/Pas2MD7OP92pwSLS4IJyNoFQ97DSP/2Q==",
+          "stationary_sec": 21.6,
+          "status": "Monitor • Chicken #1",
+          "temperature": 30.5,
+          "timestamp": "2026-12-03 21:20:18",
+          "timestamp_epoch": 1796304018.9226048,
+          "verdict_source": "gemini"
+        }
+      ],
+      "camera": {
+        "auto_exposure": null,
+        "backend": "ImageSimulation",
+        "buffer_control": true,
+        "codec": "STATIC_IMAGE",
+        "fps": 30.0,
+        "frames": 2042,
+        "height": 477,
+        "index": "C:\\Users\\Blue Shewakram\\StudioProjects\\Final Redef\\poultrysense_ai\\test_samples\\user_chicken_4.jpg",
+        "mjpg_applied": false,
+        "read_failures": 0,
+        "reader_alive": true,
+        "reconnects": 0,
+        "seconds_since_frame": 0.0,
+        "width": 641
+      },
+      "detection_conf": 0.3,
+      "detection_fps": 3.0,
+      "detection_frame_generation": 2044,
+      "detection_rate_hz": 2.92,
+      "detections": [
+        {
+          "anomaly_score": 40,
+          "anomaly_tier": "Monitor",
+          "bbox": [
+            155,
+            63,
+            552,
+            353
+          ],
+          "behavior": "recumbent",
+          "class": "chicken",
+          "coasting": false,
+          "confidence": 0.92,
+          "critical_immobility": false,
+          "gemini_summary": "Gemini: The ambient temperature is 30.5°C, which exceeds the normal thermal comfort range and triggers heat stress conditions. While the chicken's plumage and comb appear healthy, the low motion and stationary resting behavior combined with elevated heat suggest mild environmental discomfort and heat stress.",
+          "gemini_verified": true,
+          "health": "Monitor",
+          "health_detail": "The ambient temperature is 30.5°C, which exceeds the normal thermal comfort range and triggers heat stress conditions. While the chicken's plumage and comb appear healthy, the low motion and stationary resting behavior combined with elevated heat suggest mild environmental discomfort and heat stress.",
+          "identity_confidence": 0.99,
+          "identity_id": "chicken_0001",
+          "identity_label": "Chicken #1",
+          "identity_reliable": true,
+          "isolated": false,
+          "motion": 0.1,
+          "observed_sec": 70.0,
+          "persistent_alert_active": true,
+          "persistent_alert_state": "Needs Attention",
+          "reason": "Monitor",
+          "severity": "Medium",
+          "stationary_sec": 71.5,
+          "track_id": 1,
+          "velocity": [
+            0.0,
+            0.0
+          ]
+        }
+      ],
+      "detections_updated_at": 1796304062.621,
+      "flock_count": 1,
+      "fps": 17.0,
+      "frame_height": 477,
+      "frame_width": 641,
+      "gemini_min_query_gap_sec": 20,
+      "gemini_per_bird_cooldown_sec": 900,
+      "global_cooldown_active": false,
+      "global_cooldown_remaining_sec": 0,
+      "hand_count": 1,
+      "health_index": 100,
+      "healthy_count": 0,
+      "humidity": 68.2,
+      "isolated_count": 0,
+      "observing_count": 1,
+      "paused": false,
+      "person_count": 1,
+      "sensor_connected": true,
+      "stream_fps": 17.0,
+      "temperature": 30.5,
+      "track_count": 1,
+      "unhealthy_count": 0,
+      "warning_count": 0
+    },
+    "summary": {
+      "alerts": 0,
+      "batch_id": "batch_systemtest_1796303984",
+      "chicken_details": [
+        {
+          "anomaly_score": 40,
+          "anomaly_tier": "Monitor",
+          "behavior": "recumbent",
+          "chicken_id": 1,
+          "gemini_summary": "Gemini: The ambient temperature is 30.5°C, which exceeds the normal thermal comfort range and triggers heat stress conditions. While the chicken's plumage and comb appear healthy, the low motion and stationary resting behavior combined with elevated heat suggest mild environmental discomfort and heat stress."
+        }
+      ],
+      "day_baseline": {
+        "avg_motion": 0.1,
+        "day_verdict": "Healthy",
+        "dominant_behavior": "recumbent",
+        "peck_pct": 0.0,
+        "recumbent_pct": 64.9,
+        "rest_pct": 24.4,
+        "sample_count": 205,
+        "stand_pct": 10.7,
+        "verdict_reason": "Normal flock activity (Walk 0.0%, Peck 0.0%, Rest 24.4%)",
+        "walk_pct": 0.0
+      },
+      "day_number": 2,
+      "day_verdict": "Healthy",
+      "duration_hours": 4,
+      "duration_sec": 78.4,
+      "healthy": 1,
+      "illCount": 0,
+      "monitoring": {
+        "day_key": "batch_systemtest_1796303984:day_2",
+        "day_number": 2,
+        "identities": 1,
+        "status": "Needs Attention"
+      },
+      "monitoring_baselines": {
+        "chicken_0001": {
+          "comparison": {
+            "clean_days": 0,
+            "min_days": 2,
+            "ready": false,
+            "reason": "insufficient_baseline",
+            "verdict": "Insufficient Baseline"
+          },
+          "day_status": "Needs Attention",
+          "update": {
+            "accepted": false,
+            "clean_days": 0,
+            "reason": "abnormal_day:Needs Attention"
+          }
+        }
+      },
+      "monitoring_day": {
+        "batch_id": "batch_systemtest_1796303984",
+        "day_key": "batch_systemtest_1796303984:day_2",
+        "day_number": 2,
+        "duration_hours": 0.02,
+        "ended_at": 1796304063.234,
+        "identities": {
+          "chicken_0001": {
+            "active_pct": 0.0,
+            "anomaly_counts": {
+              "High Concern": 0,
+              "Monitor": 21,
+              "Normal": 14,
+              "Suspicious": 0
+            },
+            "anomaly_duration_sec": 0.0,
+            "avg_motion": 0.09,
+            "baseline_comparison": {
+              "clean_days": 0,
+              "min_days": 2,
+              "ready": false,
+              "reason": "insufficient_baseline",
+              "verdict": "Insufficient Baseline"
+            },
+            "baseline_update": {
+              "accepted": false,
+              "clean_days": 0,
+              "reason": "abnormal_day:Needs Attention"
+            },
+            "behavior_pct": {
+              "peck": 0.0,
+              "recumbent": 62.9,
+              "rest": 22.9,
+              "stand": 14.3,
+              "walk": 0.0
+            },
+            "coverage": 0.925,
+            "coverage_valid": true,
+            "day_status": "Needs Attention",
+            "final_state": "Needs Attention",
+            "first_seen": 1796303990.89,
+            "identity_confidence": 1.0,
+            "identity_id": "chicken_0001",
+            "identity_reliable": true,
+            "isolation_pct": 0.0,
+            "last_seen": 1796304062.963,
+            "monitor_duration_sec": 43.7,
+            "observed_sec": 72.6,
+            "sample_count": 35,
+            "status_transitions": []
+          }
+        },
+        "scan_duration_sec": 78.4,
+        "started_at": 1796303984.797,
+        "unresolved_samples": 0
+      },
+      "persistent_identities": [
+        {
+          "baseline_clean_days": 0,
+          "baseline_trusted": false,
+          "confidence": 0.9898,
+          "identity_id": "chicken_0001",
+          "label": "Chicken #1",
+          "last_seen": 1796304062.9625392,
+          "reliable": true,
+          "sample_count": 140,
+          "verified": false
+        }
+      ],
+      "sms_sent": true,
+      "status": "success",
+      "total": 1,
+      "video_path": "batch_systemtest_1796303984/day_2_20261203_211944.mp4",
+      "video_url": "/recordings/batch_systemtest_1796303984/day_2_20261203_211944.mp4",
+      "warnings": 0
+    }
+  }
+]

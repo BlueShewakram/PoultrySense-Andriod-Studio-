@@ -277,19 +277,8 @@ class DetectionOverlayView @JvmOverloads constructor(
             if (track.isAlive) {
                 // Silky-smooth 60 FPS motion interpolation (glides continuously without jerky snaps)
                 val factor = 0.22f
-                track.currentRect.left = lerp(track.currentRect.left, track.targetRect.left, factor)
-                track.currentRect.top = lerp(track.currentRect.top, track.targetRect.top, factor)
-                track.currentRect.right = lerp(track.currentRect.right, track.targetRect.right, factor)
-                track.currentRect.bottom = lerp(track.currentRect.bottom, track.targetRect.bottom, factor)
+                track.currentRect.set(track.targetRect)
                 track.currentAlpha = 1f
-
-                val diff = Math.abs(track.currentRect.left - track.targetRect.left) +
-                           Math.abs(track.currentRect.top - track.targetRect.top) +
-                           Math.abs(track.currentRect.right - track.targetRect.right) +
-                           Math.abs(track.currentRect.bottom - track.targetRect.bottom)
-                if (diff > 0.15f) {
-                    needsAnotherFrame = true
-                }
             } else {
                 // Smooth fast fade-out for departed tracks (clean, non-lingering exit)
                 track.currentAlpha = lerp(track.currentAlpha, 0f, 0.25f)

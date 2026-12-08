@@ -1,0 +1,80 @@
+[
+  {
+    "sample": "image_3_recumbent_grey",
+    "chicken_index": 1,
+    "detector_conf": 0.82,
+    "behavior": "stand",
+    "behavior_conf": 0.968,
+    "health_probs": {
+      "Healthy": 0.1463,
+      "Unhealthy": 0.8537
+    },
+    "local_anomaly": {
+      "anomaly_score": 17,
+      "anomaly_tier": "Normal",
+      "status": "Healthy",
+      "sub_scores": {
+        "activity": 0.0,
+        "feeding": 0.0,
+        "movement": 0.0,
+        "isolation": 0.0,
+        "posture": 85.4
+      }
+    },
+    "gemini": {
+      "tier": "Normal",
+      "label": "Healthy",
+      "severity": "Low",
+      "anomaly_score": 15,
+      "reason": "The flagged chicken is observed in a completely normal resting and sleeping posture on the ground with its head tucked or resting comfortably, showing smooth plumage and a healthy comb. Despite the initial AI health classifier alert, visual and behavioral indicators confirm this is standard physiological resting rather than pathological illness.",
+      "recommendation": "No immediate intervention required. Allow the bird to rest undisturbed as this is normal behavioral sleep.",
+      "farmer_action": "No immediate intervention required. Allow the bird to rest undisturbed as this is normal behavioral sleep.",
+      "temperature": null,
+      "humidity": null,
+      "climate": "Unavailable",
+      "gemini_evaluated": true,
+      "verdict_source": "gemini",
+      "gemini_failure_reason": "",
+      "timestamp": 1796302945.9383993
+    }
+  },
+  {
+    "sample": "image_4_walking_white",
+    "chicken_index": 1,
+    "detector_conf": 0.913,
+    "behavior": "stand",
+    "behavior_conf": 0.886,
+    "health_probs": {
+      "Healthy": 0.0015,
+      "Unhealthy": 0.9985
+    },
+    "local_anomaly": {
+      "anomaly_score": 18,
+      "anomaly_tier": "Normal",
+      "status": "Healthy",
+      "sub_scores": {
+        "activity": 0.0,
+        "feeding": 0.0,
+        "movement": 0.0,
+        "isolation": 0.0,
+        "posture": 99.9
+      }
+    },
+    "gemini": {
+      "tier": "Normal",
+      "label": "Healthy",
+      "severity": "Low",
+      "anomaly_score": 15,
+      "reason": "The chicken appears completely healthy, alert, and active with smooth plumage, bright red comb and wattles, and an upright standing posture. Although flagged by an automated sensor, visual and behavioral indicators show no signs of illness, distress, or injury.",
+      "recommendation": "No action required. The bird is healthy and normal. Monitor the automated system for potential false positive triggers.",
+      "farmer_action": "No action required. The bird is healthy and normal. Monitor the automated system for potential false positive triggers.",
+      "temperature": null,
+      "humidity": null,
+      "climate": "Unavailable",
+      "gemini_evaluated": true,
+      "verdict_source": "gemini",
+      "gemini_failure_reason": "",
+      "timestamp": 1796302952.6570876
+    }
+  }
+]

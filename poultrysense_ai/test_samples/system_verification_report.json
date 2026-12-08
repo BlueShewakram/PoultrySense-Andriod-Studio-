@@ -1,0 +1,279 @@
+[
+  {
+    "sample": "image_3_recumbent_grey",
+    "image": "C:\\Users\\Blue Shewakram\\StudioProjects\\Final Redef\\poultrysense_ai\\test_samples\\user_chicken_3.png",
+    "error": "<urlopen error [WinError 10061] No connection could be made because the target machine actively refused it>"
+  },
+  {
+    "sample": "image_4_walking_white",
+    "image": "C:\\Users\\Blue Shewakram\\StudioProjects\\Final Redef\\poultrysense_ai\\test_samples\\user_chicken_4.jpg",
+    "detections": {
+      "detection_fps": 2.9,
+      "detections": [
+        {
+          "anomaly_score": 96,
+          "anomaly_tier": "High Concern",
+          "bbox": [
+            155,
+            63,
+            552,
+            353
+          ],
+          "behavior": "recumbent",
+          "class": "chicken",
+          "coasting": false,
+          "confidence": 0.92,
+          "critical_immobility": false,
+          "gemini_summary": "Gemini: The chicken displays smooth, clean plumage, a bright red comb, and is engaging in normal resting behavior within flock proximity. Although flagged for minor stationary duration during slightly warm conditions (30.5°C), there are no clinical signs of pathological lethargy, respiratory distress, or severe illness.",
+          "gemini_verified": false,
+          "health": "High Concern",
+          "health_detail": "Recumbent / Down on Ground (99%)",
+          "identity_confidence": 0.976,
+          "identity_id": "chicken_0001",
+          "identity_label": "Chicken #1",
+          "identity_reliable": true,
+          "isolated": false,
+          "motion": 0.1,
+          "observed_sec": 26.7,
+          "persistent_alert_active": true,
+          "persistent_alert_state": "Needs Attention",
+          "reason": "High Concern",
+          "severity": "Critical",
+          "stationary_sec": 27.7,
+          "track_id": 1,
+          "velocity": [
+            0.0,
+            0.0
+          ]
+        }
+      ],
+      "frame_generation": 790,
+      "frame_height": 477,
+      "frame_width": 641,
+      "paused": false,
+      "updated_at": 1796303854.602
+    },
+    "status": {
+      "active": true,
+      "alerts": [],
+      "camera": {
+        "auto_exposure": null,
+        "backend": "ImageSimulation",
+        "buffer_control": true,
+        "codec": "STATIC_IMAGE",
+        "fps": 30.0,
+        "frames": 790,
+        "height": 477,
+        "index": "C:\\Users\\Blue Shewakram\\StudioProjects\\Final Redef\\poultrysense_ai\\test_samples\\user_chicken_4.jpg",
+        "mjpg_applied": false,
+        "read_failures": 0,
+        "reader_alive": true,
+        "reconnects": 0,
+        "seconds_since_frame": 0.0,
+        "width": 641
+      },
+      "detection_conf": 0.3,
+      "detection_fps": 2.9,
+      "detection_frame_generation": 790,
+      "detection_rate_hz": 2.94,
+      "detections": [
+        {
+          "anomaly_score": 96,
+          "anomaly_tier": "High Concern",
+          "bbox": [
+            155,
+            63,
+            552,
+            353
+          ],
+          "behavior": "recumbent",
+          "class": "chicken",
+          "coasting": false,
+          "confidence": 0.92,
+          "critical_immobility": false,
+          "gemini_summary": "Gemini: The chicken displays smooth, clean plumage, a bright red comb, and is engaging in normal resting behavior within flock proximity. Although flagged for minor stationary duration during slightly warm conditions (30.5°C), there are no clinical signs of pathological lethargy, respiratory distress, or severe illness.",
+          "gemini_verified": false,
+          "health": "High Concern",
+          "health_detail": "Recumbent / Down on Ground (99%)",
+          "identity_confidence": 0.976,
+          "identity_id": "chicken_0001",
+          "identity_label": "Chicken #1",
+          "identity_reliable": true,
+          "isolated": false,
+          "motion": 0.1,
+          "observed_sec": 26.7,
+          "persistent_alert_active": true,
+          "persistent_alert_state": "Needs Attention",
+          "reason": "High Concern",
+          "severity": "Critical",
+          "stationary_sec": 27.7,
+          "track_id": 1,
+          "velocity": [
+            0.0,
+            0.0
+          ]
+        }
+      ],
+      "detections_updated_at": 1796303854.602,
+      "flock_count": 1,
+      "fps": 15.8,
+      "frame_height": 477,
+      "frame_width": 641,
+      "gemini_min_query_gap_sec": 20,
+      "gemini_per_bird_cooldown_sec": 900,
+      "global_cooldown_active": true,
+      "global_cooldown_remaining_sec": 13,
+      "hand_count": 1,
+      "health_index": 75,
+      "healthy_count": 0,
+      "humidity": 68.2,
+      "isolated_count": 0,
+      "observing_count": 0,
+      "paused": false,
+      "person_count": 1,
+      "sensor_connected": true,
+      "stream_fps": 15.8,
+      "temperature": 30.5,
+      "track_count": 1,
+      "unhealthy_count": 1,
+      "warning_count": 0
+    },
+    "summary": {
+      "alerts": 1,
+      "batch_id": "batch_systemtest_1796303823",
+      "chicken_details": [
+        {
+          "anomaly_score": 96,
+          "anomaly_tier": "High Concern",
+          "behavior": "recumbent",
+          "chicken_id": 1,
+          "gemini_summary": "Gemini: The chicken displays smooth, clean plumage, a bright red comb, and is engaging in normal resting behavior within flock proximity. Although flagged for minor stationary duration during slightly warm conditions (30.5°C), there are no clinical signs of pathological lethargy, respiratory distress, or severe illness."
+        }
+      ],
+      "day_baseline": {
+        "avg_motion": 0.1,
+        "day_verdict": "Action Needed",
+        "dominant_behavior": "rest",
+        "peck_pct": 0.0,
+        "recumbent_pct": 5.1,
+        "rest_pct": 64.6,
+        "sample_count": 79,
+        "stand_pct": 30.4,
+        "verdict_reason": "1 high-concern bird(s) flagged during Day 2",
+        "walk_pct": 0.0
+      },
+      "day_number": 2,
+      "day_verdict": "Action Needed",
+      "duration_hours": 4,
+      "duration_sec": 31.7,
+      "healthy": 0,
+      "illCount": 1,
+      "monitoring": {
+        "day_key": "batch_systemtest_1796303823:day_2",
+        "day_number": 2,
+        "identities": 1,
+        "status": "Needs Attention"
+      },
+      "monitoring_baselines": {
+        "chicken_0001": {
+          "comparison": {
+            "clean_days": 0,
+            "min_days": 2,
+            "ready": false,
+            "reason": "insufficient_baseline",
+            "verdict": "Insufficient Baseline"
+          },
+          "day_status": "Needs Attention",
+          "update": {
+            "accepted": false,
+            "clean_days": 0,
+            "reason": "abnormal_day:Needs Attention"
+          }
+        }
+      },
+      "monitoring_day": {
+        "batch_id": "batch_systemtest_1796303823",
+        "day_key": "batch_systemtest_1796303823:day_2",
+        "day_number": 2,
+        "duration_hours": 0.01,
+        "ended_at": 1796303854.957,
+        "identities": {
+          "chicken_0001": {
+            "active_pct": 0.0,
+            "anomaly_counts": {
+              "High Concern": 0,
+              "Monitor": 0,
+              "Normal": 14,
+              "Suspicious": 0
+            },
+            "anomaly_duration_sec": 0.0,
+            "avg_motion": 0.09,
+            "baseline_comparison": {
+              "clean_days": 0,
+              "min_days": 2,
+              "ready": false,
+              "reason": "insufficient_baseline",
+              "verdict": "Insufficient Baseline"
+            },
+            "baseline_update": {
+              "accepted": false,
+              "clean_days": 0,
+              "reason": "abnormal_day:Needs Attention"
+            },
+            "behavior_pct": {
+              "peck": 0.0,
+              "recumbent": 7.1,
+              "rest": 57.1,
+              "stand": 35.7,
+              "walk": 0.0
+            },
+            "coverage": 0.916,
+            "coverage_valid": true,
+            "day_status": "Needs Attention",
+            "final_state": "Needs Attention",
+            "first_seen": 1796303826.882,
+            "identity_confidence": 0.976,
+            "identity_id": "chicken_0001",
+            "identity_reliable": true,
+            "isolation_pct": 0.0,
+            "last_seen": 1796303854.602,
+            "monitor_duration_sec": 0.0,
+            "observed_sec": 29.0,
+            "sample_count": 14,
+            "status_transitions": [
+              {
+                "from": "Critical Alert",
+                "reason": "STAND",
+                "state": "Needs Attention",
+                "timestamp": 1796303826.882,
+                "to": "Needs Attention"
+              }
+            ]
+          }
+        },
+        "scan_duration_sec": 31.7,
+        "started_at": 1796303823.27,
+        "unresolved_samples": 0
+      },
+      "persistent_identities": [
+        {
+          "baseline_clean_days": 0,
+          "baseline_trusted": false,
+          "confidence": 0.9755,
+          "identity_id": "chicken_0001",
+          "label": "Chicken #1",
+          "last_seen": 1796303853.916251,
+          "reliable": true,
+          "sample_count": 70,
+          "verified": false
+        }
+      ],
+      "sms_sent": true,
+      "status": "success",
+      "total": 1,
+      "video_path": "batch_systemtest_1796303823/day_2_20261203_211703.mp4",
+      "video_url": "/recordings/batch_systemtest_1796303823/day_2_20261203_211703.mp4",
+      "warnings": 0
+    }
+  }
+]
