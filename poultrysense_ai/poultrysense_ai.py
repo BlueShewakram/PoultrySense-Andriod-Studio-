@@ -5816,7 +5816,7 @@ def camera_loop():
                     conf=DETECTOR_CONF,  # Low: lets BoT-SORT's 2nd association stage keep fast/blurry/turned chickens
                     iou=0.48,  # Standard NMS IoU threshold: suppresses duplicate boxes on the same chicken
                     imgsz=actual_det_imgsz,
-                    max_det=25,
+                    max_det=int(os.environ.get("POULTRYSENSE_MAX_DET", "25")),
                     device=_track_device(exec_device, resolved_det),
                     verbose=False
                 )[0]
@@ -6318,7 +6318,7 @@ def camera_loop():
                 anomaly_tier = "Normal"
                 gemini_summary = ""
                 gemini_verified = False
-                health_detail = f"Baseline Observation {elapsed_obs:.0f}/{OBSERVATION_WINDOW:.0f}s"
+                health_detail = f"Checking health... {elapsed_obs:.0f}/{OBSERVATION_WINDOW:.0f}s"
                 color = get_id_color(display_id)  # Maintain standard ID color during observation
                 healthy_count += 1
             else:

@@ -689,7 +689,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:fontFamily="sans-serif-black"
-                                android:text="Flock Telemetry"
+                                android:text="Live Flock Status"
                                 android:textColor="#0F172A"
                                 android:textSize="16sp" />
 
@@ -699,7 +699,7 @@
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="1dp"
                                 android:fontFamily="sans-serif-medium"
-                                android:text="No active tracking"
+                                android:text="Waiting for camera..."
                                 android:textColor="#64748B"
                                 android:textSize="11.5sp" />
                         </LinearLayout>
@@ -712,7 +712,7 @@
                             android:fontFamily="sans-serif-bold"
                             android:paddingHorizontal="10dp"
                             android:paddingVertical="4dp"
-                            android:text="0 Subjects"
+                            android:text="0 Chickens"
                             android:textColor="@color/primary"
                             android:textSize="11sp" />
                     </LinearLayout>
@@ -749,7 +749,7 @@
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="2dp"
                                 android:fontFamily="sans-serif-bold"
-                                android:text="Birds Tracked"
+                                android:text="Chickens Seen"
                                 android:textColor="#64748B"
                                 android:textSize="10.5sp" />
                         </LinearLayout>
@@ -779,7 +779,7 @@
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="2dp"
                                 android:fontFamily="sans-serif-bold"
-                                android:text="Normal Flock"
+                                android:text="Healthy Birds"
                                 android:textColor="#64748B"
                                 android:textSize="10.5sp" />
                         </LinearLayout>
@@ -809,7 +809,7 @@
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="2dp"
                                 android:fontFamily="sans-serif-bold"
-                                android:text="Inference"
+                                android:text="AI Speed"
                                 android:textColor="#64748B"
                                 android:textSize="10.5sp" />
                         </LinearLayout>
