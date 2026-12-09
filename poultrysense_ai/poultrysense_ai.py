@@ -1281,6 +1281,9 @@ if not os.path.exists(TRACKER_YAML):
     TRACKER_YAML = os.path.join(SCRIPT_DIR, "pipeline", "botsort.yaml")
 
 DET_MODELS = [
+    # Color-class fine-tune (red/blue) - its classes feed the identity layer.
+    # Remove this line to go back to the plain PIO detector below.
+    os.path.join(MODELS_DIR, "PoultrySense_ChickenDet_v6_colored_26n.pt"),
     os.path.join(MODELS_DIR, "PoultrySense_ChickenDet_v6_pio_26n.pt"),
     os.path.join(MODELS_DIR, "PoultrySense_ChickenDet_v5_26n.pt"),
     os.path.join(MODELS_DIR, "PoultrySense_ChickenDet_v4_26n.pt"),
@@ -4046,34 +4049,96 @@ def detect_track_color_vote(raw_id, crop, curr_time=None):
     return locked
 
 
+# Hard-wired identity for the two painted chickens: red is always #1, blue #2.
+# A color class naming one of these (with reasonable confidence) is
+# authoritative over a conflicting measured paint reading.
+AUTHORITATIVE_COLOR_CLASSES = {"red": 1, "blue": 2}
+AUTHORITATIVE_MIN_CONF = 0.6
+
+
+def build_color_class_map(names):
+    """Map detector class ids to paint-slot matches.
+
+    A model fine-tuned on colored chickens exposes classes named after the
+    paint colors (e.g. ``{0: 'red', 1: 'blue'}``). Such a class carries the
+    same identity signal as a measured back-paint mark, so it is fed into the
+    same 1-to-1 slot arbitration - as a fallback behind the paint detector.
+    """
+    from monitoring.color_tag import UNPAINTED_COLOR_KEY, normalize_color_key, slot_for_color
+
+    result = {}
+    for cid, cname in (names or {}).items():
+        key = normalize_color_key(cname)
+        if key is None or key == UNPAINTED_COLOR_KEY:
+            continue
+        slot = slot_for_color(key)
+        if slot is None:
+            continue
+        result[int(cid)] = {
+            "color": key,
+            "display_name": str(cname).strip().title(),
+            "slot_id": int(slot),
+            "confidence": 1.0,
+            "votes": 1,
+        }
+    return result
+
+
 def resolve_frame_paint_assignments(confirmed_candidates, frame, curr_time):
-    """Run color detection for each confirmed bird in the frame with 1-to-1 slot exclusivity."""
+    """Run color detection for each confirmed bird in the frame with 1-to-1 slot exclusivity.
+
+    Two sources can name a bird's color: the measured back-paint and a color
+    class from a fine-tuned detector. When they disagree the more confident
+    one wins (the paint can misread a patch, the class can be a guess), then
+    slots are arbitrated 1-to-1.
+    """
     raw_matches = {}
+    class_matches = {}
     for cand in confirmed_candidates:
         r_id = cand["raw_id"]
+        cls_match = cand.get("class_color")
+        if cls_match is not None:
+            class_matches[r_id] = dict(cls_match)
         crop_slice = _crop_from_box(frame, cand["box"], min_side=24)
         match = detect_track_color_vote(r_id, crop_slice, curr_time)
         if match is not None:
             raw_matches[r_id] = dict(match)
 
     # Arbitrate collisions: at most one track per frame may hold each paint slot
-    by_slot = defaultdict(list)
-    for r_id, m in raw_matches.items():
-        by_slot[int(m["slot_id"])].append((r_id, m))
+    def arbitrate(matches, resolved, taken_slots):
+        by_slot = defaultdict(list)
+        for r_id, m in matches.items():
+            by_slot[int(m["slot_id"])].append((r_id, m))
+        for slot_id, claimants in by_slot.items():
+            if slot_id in taken_slots:
+                continue
+            claimants.sort(
+                key=lambda item: (
+                    1 if display_locked_color.get(slot_id, {}).get("color") == item[1]["color"] and track_display_ids.get(item[0]) == slot_id else 0,
+                    1 if item[0] in track_locked_color else 0,
+                    float(item[1].get("confidence", 0.0)),
+                    int(item[1].get("votes", 1)),
+                ),
+                reverse=True,
+            )
+            winner_raw, winner_match = claimants[0]
+            if winner_raw in resolved:
+                continue
+            resolved[winner_raw] = winner_match
+            taken_slots.add(slot_id)
+
+    # Same bird named by both sources: red/blue classes are hard-wired
+    # (red=#1, blue=#2); otherwise keep the more confident one.
+    merged = dict(raw_matches)
+    for r_id, m in class_matches.items():
+        hard_slot = AUTHORITATIVE_COLOR_CLASSES.get(str(m.get("color", "")).lower())
+        if hard_slot is not None and float(m.get("confidence", 0.0)) >= AUTHORITATIVE_MIN_CONF:
+            merged[r_id] = dict(m, slot_id=int(hard_slot))
+        elif r_id not in merged or float(m.get("confidence", 0.0)) > float(merged[r_id].get("confidence", 0.0)):
+            merged[r_id] = m
 
     resolved = {}
-    for slot_id, claimants in by_slot.items():
-        claimants.sort(
-            key=lambda item: (
-                1 if display_locked_color.get(slot_id, {}).get("color") == item[1]["color"] and track_display_ids.get(item[0]) == slot_id else 0,
-                1 if item[0] in track_locked_color else 0,
-                float(item[1].get("confidence", 0.0)),
-                int(item[1].get("votes", 1)),
-            ),
-            reverse=True,
-        )
-        winner_raw, winner_match = claimants[0]
-        resolved[winner_raw] = winner_match
+    arbitrate(merged, resolved, set())
     return resolved
 
 
@@ -4404,19 +4469,12 @@ def build_badge_reason(elapsed_obs, behavior_label, stationary_sec, is_isolated,
     return behavior_label or ""
 
 
-def draw_hud_box(img, pt1, pt2, color, thickness=2, line_len=16):
+def draw_hud_box(img, pt1, pt2, color, thickness=2):
     x1, y1 = max(0, int(pt1[0])), max(0, int(pt1[1]))
     x2, y2 = min(img.shape[1], int(pt2[0])), min(img.shape[0], int(pt2[1]))
 
-    # Clean corner-only brackets (no full rectangle, no tint)
-    cv2.line(img, (x1, y1), (x1 + line_len, y1), color, thickness)
-    cv2.line(img, (x1, y1), (x1, y1 + line_len), color, thickness)
-    cv2.line(img, (x2, y1), (x2 - line_len, y1), color, thickness)
-    cv2.line(img, (x2, y1), (x2, y1 + line_len), color, thickness)
-    cv2.line(img, (x1, y2), (x1 + line_len, y2), color, thickness)
-    cv2.line(img, (x1, y2), (x1, y2 - line_len), color, thickness)
-    cv2.line(img, (x2, y2), (x2 - line_len, y2), color, thickness)
-    cv2.line(img, (x2, y2), (x2, y2 - line_len), color, thickness)
+    # Full rectangle; the badge above the box carries the chicken ID.
+    cv2.rectangle(img, (x1, y1), (x2, y2), color, thickness)
 
 
 
@@ -5540,6 +5598,8 @@ def camera_loop():
     behavior_model = None
     health_model = None
     chicken_classes = [0]
+    # Detector class id -> paint slot match (for color-class fine-tunes).
+    chicken_color_classes = {}
     person_model = None
     face_detector = None
 
@@ -5573,6 +5633,7 @@ def camera_loop():
                     resolved_det = det_path
 
                 actual_det_imgsz = DETECTOR_IMGSZ
+                metadata_names = None
                 meta_file = os.path.join(resolved_det, "metadata.yaml") if (isinstance(resolved_det, str) and os.path.isdir(resolved_det)) else None
                 if meta_file and os.path.exists(meta_file):
                     try:
@@ -5582,30 +5643,50 @@ def camera_loop():
                             if "imgsz" in mdata and isinstance(mdata["imgsz"], (list, tuple)):
                                 actual_det_imgsz = int(mdata["imgsz"][0])
                                 print(f"[OpenVINO] Detector compiled input matches metadata imgsz={actual_det_imgsz}")
+                            if isinstance(mdata.get("names"), dict):
+                                metadata_names = {int(k): str(v) for k, v in mdata["names"].items()}
                     except Exception:
                         pass
 
                 print("[INFO] YOLO Detection Model loaded successfully!")
 
                 # Determine strict chicken class ID(s). Avoid touching .names on
-                # OpenVINO exports: it triggers a ~25s lazy weight load.
-                found_classes = []
-                if model_format != "openvino" and hasattr(det_model, 'names') and det_model.names:
-                    for cid, cname in det_model.names.items():
-                        name_str = str(cname).lower()
-                        if any(k in name_str for k in ["chicken", "poultry", "hen", "rooster", "bird"]):
-                            found_classes.append(int(cid))
+                # OpenVINO exports: it triggers a ~25s lazy weight load, so the
+                # export's metadata.yaml names are used there instead.
+                det_names = {}
+                resolved_is_openvino = (
+                    isinstance(resolved_det, str)
+                    and resolved_det.rstrip("\\/").lower().endswith("_openvino_model")
+                )
+                if not resolved_is_openvino and hasattr(det_model, 'names') and det_model.names:
+                    det_names = {int(k): str(v) for k, v in det_model.names.items()}
+                elif metadata_names:
+                    det_names = metadata_names
 
-                    # If using standard COCO model (like yolo26n.pt), class 14 is bird.
-                    if not found_classes and 14 in det_model.names:
-                        found_classes = [14]
-                    elif not found_classes and len(det_model.names) == 1:
-                        found_classes = [0]
+                found_classes = []
+                for cid, cname in det_names.items():
+                    name_str = str(cname).lower()
+                    if any(k in name_str for k in ["chicken", "poultry", "hen", "rooster", "bird"]):
+                        found_classes.append(int(cid))
+
+                # If using standard COCO model (like yolo26n.pt), class 14 is bird.
+                if not found_classes and 14 in det_names:
+                    found_classes = [14]
+                elif not found_classes and len(det_names) == 1:
+                    found_classes = [0]
 
                 if found_classes:
                     chicken_classes = found_classes
                 else:
                     chicken_classes = [0]
+
+                # A detector fine-tuned with color class names (red/blue/...)
+                # supplies identity directly from its class output.
+                chicken_color_classes = build_color_class_map(det_names)
+                if chicken_color_classes:
+                    chicken_classes = sorted(set(chicken_classes) | set(chicken_color_classes))
+                    color_desc = {cid: m["color"] for cid, m in chicken_color_classes.items()}
+                    print(f"[INFO] Detector color classes: {color_desc} -> paint slots (paint detector stays the fallback)")
 
                 class_labels = [str(c) for c in chicken_classes]
                 print(f"[INFO] STRICT CHICKEN FILTER: Tracking only class IDs {chicken_classes} -> {class_labels}")
@@ -5817,6 +5898,7 @@ def camera_loop():
             active_raw_ids = []
             raw_boxes = []
             raw_confs = []
+            raw_class_ids = []
             raw_seen = 0
             person_vetoed = 0
             size_dropped = 0
@@ -5937,6 +6019,7 @@ def camera_loop():
                                     raw_boxes[idx] = box
                                     raw_confs[idx] = float(conf)
                                     active_raw_ids[idx] = r_id_int
+                                    raw_class_ids[idx] = int(c_id)
                                 break
 
                         if is_dup:
@@ -5945,6 +6028,7 @@ def camera_loop():
                         raw_boxes.append(box)
                         raw_confs.append(float(conf))
                         active_raw_ids.append(r_id_int)
+                        raw_class_ids.append(int(c_id))
             except Exception as det_ex:
                 detection_error = f"{type(det_ex).__name__}: {det_ex}"
                 print(f"[DETECTION] Exception: {detection_error}")
@@ -5970,7 +6054,7 @@ def camera_loop():
             is_sim = getattr(cam, "is_video_file", False)
 
             confirmed_candidates = []
-            for box, conf, raw_id in zip(raw_boxes, raw_confs, active_raw_ids):
+            for box, conf, raw_id, det_class_id in zip(raw_boxes, raw_confs, active_raw_ids, raw_class_ids):
                 cx = (box[0] + box[2]) / 2.0
                 cy = (box[1] + box[3]) / 2.0
 
@@ -6022,6 +6106,13 @@ def camera_loop():
                     "cx": cx,
                     "cy": cy,
                     "crop": c_crop,
+                    # Color identity from the detector class (None for 1-class models).
+                    # Its confidence is the box confidence so it can compete with
+                    # a measured paint reading on equal terms.
+                    "class_color": (
+                        dict(chicken_color_classes[det_class_id], confidence=float(conf))
+                        if det_class_id in chicken_color_classes else None
+                    ),
                 })
 
             # 2. Color-Paint Detection & 1-to-1 Frame Arbitration + Display ID Allocation
@@ -6583,7 +6674,7 @@ def camera_loop():
                     gemini_summary = gemini_escalator.get_chicken_summary(display_id)
 
             # Draw HUD Box
-            draw_hud_box(frame, (x1, y1), (x2, y2), color, thickness=2, line_len=16)
+            draw_hud_box(frame, (x1, y1), (x2, y2), color, thickness=2)
 
             # Clean minimal badge with Gemini verification indicator
             color_badge_prefix = f"#{display_id} {paint_color_name.upper()}" if paint_color_name else f"#{display_id}"
