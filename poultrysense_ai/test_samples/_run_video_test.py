@@ -183,10 +183,11 @@ def main():
     env["FIREBASE_DATABASE_URL"] = "http://127.0.0.1:1"  # never touch production RTDB
     env["POULTRYSENSE_TEST_PORT"] = str(PORT)
     for key in (
-        "TWILIO_ACCOUNT_SID",
-        "TWILIO_AUTH_TOKEN",
-        "TWILIO_PHONE_NUMBER",
-        "TWILIO_TO_NUMBER",
+        "SMS_GATE_URL",
+        "SMS_GATE_USERNAME",
+        "SMS_GATE_PASSWORD",
+        "SMS_GATE_DEVICE_ID",
+        "SMS_GATE_SIM_NUMBER",
         "FARMER_ALERT_PHONE_NUMBER",
     ):
         env[key] = ""

@@ -99,12 +99,9 @@ if HAS_PYDANTIC:
 else:
     ChickenDiagnosticVerdict = None
 
-# --- Twilio SMS Alert Integration ---
-try:
-    from twilio.rest import Client as TwilioClient
-    HAS_TWILIO = True
-except ImportError:
-    HAS_TWILIO = False
+# --- SMS Gateway (sms-gate.app) Integration ---
+# Uses `requests` over HTTP Basic Auth to dispatch SMS via an Android phone
+# running SMS Gateway for Android (local LAN server or api.sms-gate.app cloud).
 
 # --- 2. Import Ultralytics YOLO ---
 os.environ["YOLO_AUTOINSTALL"] = "0"
@@ -193,7 +190,7 @@ STREAM_JPEG_QUALITY = int(os.environ.get("STREAM_JPEG_QUALITY", "70"))
 # leaving CPU/GPU time for detection.
 STREAM_MAX_FPS = float(os.environ.get("STREAM_MAX_FPS", "20"))
 
-# --- Firebase & Twilio Alert Dispatch Logic ---
+# --- Firebase & SMS Gateway (sms-gate.app) Alert Dispatch Logic ---
 FIREBASE_DATABASE_URL = os.environ.get(
     "FIREBASE_DATABASE_URL",
     "https://poultrysense-app-default-rtdb.asia-southeast1.firebasedatabase.app"
@@ -516,16 +513,43 @@ def get_current_climate():
     else:
         return None, None, "Unavailable"
 
-def _dispatch_sms(sms_body, enforce_cooldown=True):
-    """Send a single SMS through Twilio.
+def _normalize_phone_e164(phone):
+    """Normalize local PH mobile numbers (e.g. 09451904171) to E.164 (+639451904171)."""
+    raw = str(phone or "").strip()
+    if not raw:
+        return ""
+    cleaned = re.sub(r"[\s\-()]+", "", raw)
+    if re.fullmatch(r"09\d{9}", cleaned):
+        return "+63" + cleaned[1:]
+    if re.fullmatch(r"639\d{9}", cleaned):
+        return "+" + cleaned
+    return cleaned
 
+
+def _resolve_sms_gate_url(raw_url):
+    """Normalize a local or cloud sms-gate.app URL to its message endpoint."""
+    url = str(raw_url or "").strip().rstrip("/")
+    if not url:
+        return ""
+    if url.endswith("/message") or url.endswith("/messages"):
+        return url
+    if "/3rdparty/v1" in url:
+        return f"{url}/messages"
+    return f"{url}/message"
+
+
+def _dispatch_sms(sms_body, enforce_cooldown=True):
+    """Send a single SMS through Android SMS Gateway (sms-gate.app).
+
+    Supports both Local Server mode (e.g. http://<phone-ip>:8080/message) and
+    Cloud Server mode (https://api.sms-gate.app/3rdparty/v1/messages).
     Honours the farmer's in-app SMS switch and phone number, falling back to the
-    .env configuration. Returns True only when Twilio accepted the message.
+    .env configuration. Returns True only when the gateway accepted the message.
     """
     global _last_global_sms_timestamp
     try:
-        if not HAS_TWILIO:
-            print("[SMS] Notice: twilio library not available. Skipping SMS.")
+        if requests is None:
+            print("[SMS] Notice: requests library not available. Skipping SMS.")
             return False
 
         curr_time = time.time()
@@ -536,10 +560,12 @@ def _dispatch_sms(sms_body, enforce_cooldown=True):
                     print(f"[SMS] Global alert cooldown active ({rem}s remaining). Skipping duplicate SMS dispatch.")
                     return False
 
-        account_sid = os.environ.get("TWILIO_ACCOUNT_SID", "").strip()
-        auth_token = os.environ.get("TWILIO_AUTH_TOKEN", "").strip()
-        from_number = os.environ.get("TWILIO_PHONE_NUMBER", "").strip()
-        to_number = os.environ.get("FARMER_ALERT_PHONE_NUMBER", "").strip()
+        gate_url = _resolve_sms_gate_url(os.environ.get("SMS_GATE_URL", ""))
+        gate_user = os.environ.get("SMS_GATE_USERNAME", "").strip()
+        gate_pass = os.environ.get("SMS_GATE_PASSWORD", "").strip()
+        sim_raw = os.environ.get("SMS_GATE_SIM_NUMBER", "").strip()
+        device_id = os.environ.get("SMS_GATE_DEVICE_ID", "").strip()
+        to_number = _normalize_phone_e164(os.environ.get("FARMER_ALERT_PHONE_NUMBER", ""))
 
         # Check real-time settings configured by the farmer in the Android app
         cloud_settings = get_cloud_sms_settings()
@@ -547,26 +573,51 @@ def _dispatch_sms(sms_body, enforce_cooldown=True):
             if cloud_settings.get("sms_alerts_enabled") is False:
                 print("[SMS] Notice: SMS alerts toggled OFF by farmer in Android app. Skipping dispatch.")
                 return False
-            app_phone = str(cloud_settings.get("farmer_phone_number") or "").strip()
+            app_phone = _normalize_phone_e164(cloud_settings.get("farmer_phone_number") or "")
             if app_phone:
                 to_number = app_phone
 
-        if not (account_sid and auth_token and from_number and to_number):
-            print("[SMS] Notice: Twilio credentials or recipient phone number not configured. SMS skipped.")
+        if not (gate_url and gate_user and gate_pass and to_number):
+            print("[SMS] Notice: sms-gate.app credentials or recipient phone number not configured. SMS skipped.")
             return False
 
-        client = TwilioClient(account_sid, auth_token)
-        msg = client.messages.create(
-            body=sms_body,
-            from_=from_number,
-            to=to_number
+        payload = {
+            "textMessage": {"text": sms_body},
+            "phoneNumbers": [to_number],
+        }
+        if sim_raw:
+            try:
+                payload["simNumber"] = int(sim_raw)
+            except ValueError:
+                print(f"[SMS] Notice: Invalid SMS_GATE_SIM_NUMBER '{sim_raw}', ignoring.")
+        if device_id:
+            payload["deviceId"] = device_id
+
+        resp = requests.post(
+            gate_url,
+            json=payload,
+            auth=(gate_user, gate_pass),
+            timeout=10,
         )
+        if not (200 <= resp.status_code < 300):
+            print(f"[SMS] ⚠ sms-gate.app returned HTTP {resp.status_code}: {resp.text[:200]}")
+            return False
+
+        msg_id = ""
+        try:
+            data = resp.json()
+            if isinstance(data, dict):
+                msg_id = str(data.get("id") or data.get("state") or "").strip()
+        except Exception:
+            pass
+
         with _global_cooldown_lock:
             _last_global_sms_timestamp = curr_time
-        print(f"[SMS] ✓ Dispatched to {to_number} (SID: {msg.sid})")
+        suffix = f" (id/state: {msg_id})" if msg_id else ""
+        print(f"[SMS] ✓ Dispatched via sms-gate.app to {to_number}{suffix}")
         return True
     except Exception as e:
-        print(f"[SMS] ⚠ Failed to dispatch Twilio SMS: {e}")
+        print(f"[SMS] ⚠ Failed to dispatch SMS via sms-gate.app: {e}")
         return False
 
 
@@ -853,33 +904,36 @@ def scan_record(det):
 
 
 def send_scan_summary_sms(barn_name, total, warnings, alerts, duration_sec=0.0):
-    """Single end-of-scan SMS with warning and alert counts."""
+    """Single end-of-scan SMS when any bird is flagged (warnings or alerts)."""
+    warnings_n = int(warnings or 0)
+    alerts_n = int(alerts or 0)
+    if warnings_n <= 0 and alerts_n <= 0:
+        print("[SMS] Scan complete with no flagged birds — skipping summary SMS to save credits.")
+        return False
+
     _, _, climate_str = get_current_climate()
-    climate_line = f"Climate: {climate_str}\n" if climate_str and climate_str != "Unavailable" else ""
+    # Keep SMS purely GSM-7 ASCII (no ° or •) to avoid multi-segment UCS-2 encoding.
+    climate_sms = climate_str.replace("°", "").replace("•", "|") if climate_str else ""
+    climate_line = f"Climate: {climate_sms}\n" if climate_sms and climate_sms != "Unavailable" else ""
 
     barn = (barn_name or "Barn").strip()
     mins = int(round(duration_sec / 60.0)) if duration_sec else 0
     duration_line = f"Duration: {mins} min\n" if mins > 0 else ""
 
-    if alerts > 0:
-        action = "Inspect alert birds now"
-    elif warnings > 0:
-        action = "Review warning birds"
-    else:
-        action = "No action needed"
+    action = "Inspect alert birds now" if alerts_n > 0 else "Review warning birds"
 
     sms_body = (
-        f"[PoultrySense SCAN COMPLETE]\n"
+        f"[PoultrySense SCAN ALERT]\n"
         f"Barn: {barn}\n"
         f"Birds scanned: {total}\n"
-        f"Warnings: {warnings}\n"
-        f"Alerts: {alerts}\n"
+        f"Warnings: {warnings_n}\n"
+        f"Alerts: {alerts_n}\n"
         f"{duration_line}"
         f"{climate_line}"
         f"Action: {action}"
     )
-    # Scan summaries are user-initiated and bounded, so the 15-minute alert
-    # cooldown does not apply — every completed scan gets its own report.
+    # Flagged scan summaries are user-initiated and bounded, so the alert
+    # cooldown does not apply — every scan with warnings/alerts gets reported.
     return _dispatch_sms(sms_body, enforce_cooldown=False)
 
 
@@ -1006,14 +1060,19 @@ def scan_stop(barn_name=""):
     firebase_vid_url = _upload_video_to_firebase_storage(full_vid_path, rel_vid_path) if rel_vid_path else ""
     local_vid_route = f"/recordings/{rel_vid_path}" if rel_vid_path else ""
 
-    # Dispatch summary SMS in a background thread so the HTTP /scan/stop response is instantaneous
-    def _async_sms():
-        try:
-            send_scan_summary_sms(barn_name, total, warnings, alerts, duration)
-        except Exception as e:
-            print(f"[SMS] Notice in async summary SMS: {e}")
+    # Dispatch summary SMS only when at least one bird was flagged (warnings or alerts)
+    # so healthy scans do not trigger unnecessary SMS alerts.
+    should_send_sms = (warnings > 0 or alerts > 0)
+    if should_send_sms:
+        def _async_sms():
+            try:
+                send_scan_summary_sms(barn_name, total, warnings, alerts, duration)
+            except Exception as e:
+                print(f"[SMS] Notice in async summary SMS: {e}")
 
-    threading.Thread(target=_async_sms, daemon=True).start()
+        threading.Thread(target=_async_sms, daemon=True).start()
+    else:
+        print("[SMS] Scan complete with 0 warnings/alerts — skipping summary SMS.")
 
     monitoring_result = {}
     if monitoring_service is not None:
@@ -1038,7 +1097,7 @@ def scan_stop(barn_name=""):
         "day_baseline": day_baseline,
         "video_path": rel_vid_path,
         "video_url": firebase_vid_url or local_vid_route,
-        "sms_sent": True,
+        "sms_sent": should_send_sms,
         "chicken_details": chickens_copy,
         "monitoring": monitoring_result.get("day_status", {}),
         "monitoring_day": monitoring_result.get("day", {}),
@@ -1794,7 +1853,7 @@ class GeminiVerdictEngine:
        preventing duplicate notifications when tracker IDs switch upon exit/re-entry.
     4. Gemini 2.5 Flash evaluates both cropped image and text telemetry with enforced JSON schema.
     5. Saves diagnostic verdict directly to Firebase Realtime Database.
-    6. Dispatches Twilio SMS alert if severity is High or Critical, wrapped in try-except.
+    6. Dispatches SMS alert via sms-gate.app if severity is High or Critical, wrapped in try-except.
     """
 
     def __init__(self):

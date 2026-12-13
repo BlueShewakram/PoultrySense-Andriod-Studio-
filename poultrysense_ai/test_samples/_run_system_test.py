@@ -100,10 +100,11 @@ def run_one(name, image_path, day_number, seconds):
     env = os.environ.copy()
     env["POULTRYSENSE_VIDEO_SOURCE"] = image_path
     # Do not send a real SMS from a still-image test.
-    env["TWILIO_ACCOUNT_SID"] = ""
-    env["TWILIO_AUTH_TOKEN"] = ""
-    env["TWILIO_PHONE_NUMBER"] = ""
-    env["TWILIO_TO_NUMBER"] = ""
+    env["SMS_GATE_URL"] = ""
+    env["SMS_GATE_USERNAME"] = ""
+    env["SMS_GATE_PASSWORD"] = ""
+    env["SMS_GATE_DEVICE_ID"] = ""
+    env["SMS_GATE_SIM_NUMBER"] = ""
     env["FARMER_ALERT_PHONE_NUMBER"] = ""
 
     log_path = os.path.join(SCRIPT_DIR, f"_system_{name}.log")

@@ -488,14 +488,14 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- Section 3: Twilio Emergency SMS Alerts -->
+        <!-- Section 3: Emergency SMS Alerts -->
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="20dp"
             android:layout_marginBottom="8dp"
             android:fontFamily="sans-serif-bold"
-            android:text="EMERGENCY SMS NOTIFICATIONS (TWILIO)"
+            android:text="EMERGENCY SMS NOTIFICATIONS"
             android:textColor="@color/text_muted"
             android:textSize="11sp" />
 
@@ -549,7 +549,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
                             android:fontFamily="sans-serif"
-                            android:text="Send SMS via Twilio on High or Critical AI diagnoses"
+                            android:text="Send SMS alerts on High or Critical AI diagnoses"
                             android:textColor="@color/text_muted"
                             android:textSize="11sp" />
                     </LinearLayout>
