@@ -6449,6 +6449,13 @@ def camera_loop():
                 cx=cx,
                 box_h=box_h
             )
+            try:
+                from pipeline.zones import check_zone_overlap, load_zones
+                zone_beh = check_zone_overlap((x1, y1, x2, y2), frame.shape[1], frame.shape[0], load_zones())
+                if zone_beh:
+                    behavior_label = zone_beh
+            except Exception:
+                pass
 
             # Locomotion Recovery: if the chicken is actively moving, walking, or foraging,
             # reset stationary duration to 0.0 immediately and clear any stale stationary alerts.
