@@ -296,6 +296,12 @@ object MonitoringAggregator {
         val restPct = weightedAvg { it.restPct }
         val standPct = weightedAvg { it.standPct }
         val recumbentPct = weightedAvg { it.recumbentPct }
+        val eatingPct = weightedAvg { it.eatingPct }
+        val drinkingPct = weightedAvg { it.drinkingPct }
+        val feedingDurationSec = ((withSamples.sumOf { (b, _) -> b.feedingDurationSec }) * 10.0).roundToInt() / 10.0
+        val drinkingDurationSec = ((withSamples.sumOf { (b, _) -> b.drinkingDurationSec }) * 10.0).roundToInt() / 10.0
+        val feedingEvents = withSamples.sumOf { (b, _) -> b.feedingEvents }
+        val drinkingEvents = withSamples.sumOf { (b, _) -> b.drinkingEvents }
         val avgMotion = ((withSamples.sumOf { (b, _) -> b.avgMotion * b.sampleCount } / totalSamples) * 100.0).roundToInt() / 100.0
 
         val dominant = listOf(
@@ -319,7 +325,13 @@ object MonitoringAggregator {
             dominantBehavior = dominant,
             dayVerdict = verdict,
             verdictReason = latestReason,
-            sampleCount = totalSamples
+            sampleCount = totalSamples,
+            eatingPct = eatingPct,
+            drinkingPct = drinkingPct,
+            feedingDurationSec = feedingDurationSec,
+            drinkingDurationSec = drinkingDurationSec,
+            feedingEvents = feedingEvents,
+            drinkingEvents = drinkingEvents
         )
     }
 
@@ -350,6 +362,10 @@ object MonitoringAggregator {
     }
 
     fun isFlaggedDetail(detail: ChickenSessionDetail): Boolean {
+        val bStatus = detail.baselineStatus.orEmpty()
+        if (bStatus.equals("collecting", ignoreCase = true) || bStatus.equals("establishing", ignoreCase = true)) {
+            return false
+        }
         val tier = detail.anomalyTier.orEmpty()
         return tier.equals("High Concern", ignoreCase = true) ||
             tier.equals("Suspicious", ignoreCase = true) ||

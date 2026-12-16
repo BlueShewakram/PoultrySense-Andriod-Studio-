@@ -34,7 +34,12 @@ class ImmediateEscalationTests(unittest.TestCase):
             manager = BaselineManager(JsonStore(os.path.join(tmp, "baselines.json")))
             comparison = manager.compare(
                 "id-new",
-                {"coverage_valid": True, "active_pct": 40.0, "behavior_pct": {}},
+                {
+                    "coverage_valid": True,
+                    "scan_duration_sec": 4 * 3600.0,
+                    "active_pct": 40.0,
+                    "behavior_pct": {},
+                },
             )
         self.assertFalse(comparison["ready"])
         self.assertEqual(comparison["reason"], "insufficient_baseline")

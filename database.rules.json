@@ -30,7 +30,15 @@
       ".read": true,
       ".write": true
     },
+    "chicken_profiles": {
+      ".read": true,
+      ".write": true
+    },
     "chicken_baselines": {
+      ".read": true,
+      ".write": true
+    },
+    "chicken_daily_records": {
       ".read": true,
       ".write": true
     },

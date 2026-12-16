@@ -65,9 +65,9 @@ set "AI_EXIT=%ERRORLEVEL%"
 if %AI_EXIT% NEQ 0 (
     echo.
     echo [ERROR] AI Server exited with code %AI_EXIT%.
-    pause
+    timeout /t 3 >nul
 ) else (
     echo.
     echo [INFO] AI Server stopped.
-    pause
+    timeout /t 3 >nul
 )

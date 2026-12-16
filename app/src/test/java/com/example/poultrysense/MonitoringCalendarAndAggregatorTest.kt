@@ -233,4 +233,52 @@ class MonitoringCalendarAndAggregatorTest {
         assertEquals("15 minutes", MonitoringCalendar.formatDuration(900.0))
         assertEquals("65 minutes", MonitoringCalendar.formatDuration(3900.0))
     }
+
+    @Test
+    fun aggregateBaselines_combinesFeedingAndDrinkingAcrossSessions() {
+        val s1 = ScanSession(
+            id = "s-1",
+            batchId = "batch_feed",
+            dayNumber = 1,
+            dateKey = "2026-12-16",
+            durationSec = 600.0,
+            dayBaseline = DayBaseline(
+                walkPct = 40.0,
+                peckPct = 30.0,
+                restPct = 20.0,
+                standPct = 10.0,
+                sampleCount = 100,
+                eatingPct = 20.0,
+                drinkingPct = 10.0,
+                feedingDurationSec = 120.0,
+                drinkingDurationSec = 60.0,
+                feedingEvents = 2,
+                drinkingEvents = 1
+            )
+        )
+        val s2 = s1.copy(
+            id = "s-2",
+            dayBaseline = DayBaseline(
+                walkPct = 30.0,
+                peckPct = 30.0,
+                restPct = 25.0,
+                standPct = 15.0,
+                sampleCount = 100,
+                eatingPct = 10.0,
+                drinkingPct = 20.0,
+                feedingDurationSec = 60.0,
+                drinkingDurationSec = 120.0,
+                feedingEvents = 1,
+                drinkingEvents = 3
+            )
+        )
+        val combined = MonitoringAggregator.aggregateBaselines(listOf(s1, s2))
+        assertNotNull(combined)
+        assertEquals(15.0, combined!!.eatingPct, 0.01)
+        assertEquals(15.0, combined.drinkingPct, 0.01)
+        assertEquals(180.0, combined.feedingDurationSec, 0.01)
+        assertEquals(180.0, combined.drinkingDurationSec, 0.01)
+        assertEquals(3, combined.feedingEvents)
+        assertEquals(4, combined.drinkingEvents)
+    }
 }

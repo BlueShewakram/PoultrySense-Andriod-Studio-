@@ -58,7 +58,7 @@ object AlertCardBinder {
                 layoutAlertLocation.visibility = View.GONE
             }
 
-            // Chicken identity badge (neutral; no physical color tag coding).
+            // Chicken identity badge using system-assigned color when available
             val chickenIdText = alert.chickenId?.filter { it.isDigit() }?.takeIf { it.isNotEmpty() }
                 ?: Regex("""Chicken\s*#(\d+)""", RegexOption.IGNORE_CASE)
                     .find(alert.title)?.groupValues?.getOrNull(1)
@@ -71,7 +71,7 @@ object AlertCardBinder {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = 14f * density
                     setColor(Color.parseColor("#F1F5F9"))
-                    setStroke((1 * density).toInt(), Color.parseColor("#CBD5E1"))
+                    setStroke((1.5f * density).toInt(), Color.parseColor("#CBD5E1"))
                 }
                 layoutChickenTag.background = chipBg
                 tvChickenTagText.setTextColor(Color.parseColor("#334155"))

@@ -11,7 +11,19 @@ data class ChickenSessionDetail(
     val anomalyScore: Int = 0,
     val anomalyTier: String? = "Normal",
     val behavior: String? = "stand",
-    val geminiSummary: String? = ""
+    val geminiSummary: String? = "",
+    val geminiVerified: Boolean = false,
+    val identityId: String? = "",
+    val assignedColorName: String? = "",
+    val assignedColorHex: String? = "",
+    val visualSummary: String? = "",
+    val baselineStatus: String? = "",
+    val eatingPct: Double = 0.0,
+    val drinkingPct: Double = 0.0,
+    val feedingDurationSec: Double = 0.0,
+    val drinkingDurationSec: Double = 0.0,
+    val feedingEvents: Int = 0,
+    val drinkingEvents: Int = 0
 )
 
 /**
@@ -27,7 +39,13 @@ data class DayBaseline(
     val dominantBehavior: String = "stand",
     val dayVerdict: String = "Healthy",
     val verdictReason: String = "",
-    val sampleCount: Int = 0
+    val sampleCount: Int = 0,
+    val eatingPct: Double = 0.0,
+    val drinkingPct: Double = 0.0,
+    val feedingDurationSec: Double = 0.0,
+    val drinkingDurationSec: Double = 0.0,
+    val feedingEvents: Int = 0,
+    val drinkingEvents: Int = 0
 )
 
 /**

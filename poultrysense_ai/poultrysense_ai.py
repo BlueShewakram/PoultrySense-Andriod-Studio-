@@ -37,7 +37,7 @@ os.environ.setdefault("YOLO_AUTOINSTALL", "False")
 # (0xC0000005) on Windows. Keep OMP/MKL modest and OpenCV single-threaded.
 os.environ.setdefault("OMP_NUM_THREADS", "4")
 os.environ.setdefault("MKL_NUM_THREADS", "4")
-cv2.setNumThreads(4)
+cv2.setNumThreads(1)
 try:
     cv2.ocl.setUseOpenCL(False)
 except Exception:
@@ -188,7 +188,7 @@ STREAM_JPEG_QUALITY = int(os.environ.get("STREAM_JPEG_QUALITY", "70"))
 # Cap preview publishing so a fast/virtual camera cannot burn CPU encoding
 # hundreds of JPEGs per second. 20 FPS is smooth enough for monitoring while
 # leaving CPU/GPU time for detection.
-STREAM_MAX_FPS = float(os.environ.get("STREAM_MAX_FPS", "20"))
+STREAM_MAX_FPS = float(os.environ.get("STREAM_MAX_FPS", "30"))
 
 # --- Firebase & SMS Gateway (sms-gate.app) Alert Dispatch Logic ---
 FIREBASE_DATABASE_URL = os.environ.get(
@@ -319,6 +319,11 @@ GEMINI_MIN_QUERY_GAP_SEC = float(os.environ.get("GEMINI_MIN_QUERY_GAP_SEC", "6.0
 DAYTIME_RECUMBENT_THRESHOLD_SEC = float(os.environ.get("DAYTIME_RECUMBENT_THRESHOLD_SEC", os.environ.get("STATIONARY_DURATION_THRESHOLD_SEC", "30.0")))
 GEMINI_TRIGGER_STATIONARY_SEC = float(os.environ.get("POULTRYSENSE_STATIONARY_TRIGGER_SEC", "20.0"))
 OBSERVATION_WINDOW = float(os.environ.get("POULTRYSENSE_OBSERVATION_WINDOW", "20.0"))
+# Health anomalies require multi-day individual baselines instead of live seconds/minutes alerts.
+ALLOW_LIVE_SHORT_TERM_ALERTS = (
+    os.environ.get("POULTRYSENSE_LIVE_SHORT_TERM_ALERTS", "0").strip().lower()
+    in {"1", "true", "yes"}
+)
 
 # High-risk visual sickness can escalate before the normal 20 s calibration
 # window, but never on a single frame. A bird whose health classifier reports
@@ -760,6 +765,10 @@ _scan_state = {
     "critical_immobile_ids": set(),
     "chickens": {},  # {track_id: {chicken_id, anomaly_score, anomaly_tier, behavior, gemini_summary}}
     "behavior_counts": Counter(),
+    "feeding_duration_sec": 0.0,
+    "drinking_duration_sec": 0.0,
+    "feeding_events": 0,
+    "drinking_events": 0,
     "motion_sum": 0.0,
     "sample_count": 0,
     "video_rel_path": "",
@@ -801,15 +810,25 @@ def scan_start(batch_id="", day_number=1, duration_hours=4, prev_baseline=None):
         _scan_state["critical_immobile_ids"] = set()
         _scan_state["chickens"] = {}
         _scan_state["behavior_counts"] = Counter()
+        _scan_state["feeding_duration_sec"] = 0.0
+        _scan_state["drinking_duration_sec"] = 0.0
+        _scan_state["feeding_events"] = 0
+        _scan_state["drinking_events"] = 0
         _scan_state["motion_sum"] = 0.0
         _scan_state["sample_count"] = 0
         _scan_state["video_rel_path"] = rel_path
     _critical_immobile_alerted.clear()
 
-    # Fresh evidence for the new scan, but keep each chicken's display ID so
-    # #3 stays #3. Completed scans in scan_history are never touched.
+    # Fresh evidence for the new scan, but keep each chicken's persistent ID,
+    # auto-assigned color, visual characteristics, and established baseline.
     global _scan_observation_epoch
     _scan_observation_epoch = time.time()
+
+    try:
+        restore_monitoring_state_from_firebase()
+        restore_zones_from_firebase()
+    except Exception:
+        pass
 
     if monitoring_service is not None:
         try:
@@ -831,6 +850,13 @@ def scan_start(batch_id="", day_number=1, duration_hours=4, prev_baseline=None):
     track_last_hist_time.clear()
 
     # Reset active_alerts in Firebase Realtime Database for the new scan session
+    if monitoring_service is not None and not ALLOW_LIVE_SHORT_TERM_ALERTS:
+        try:
+            with monitoring_service._lock:
+                monitoring_service.alerts._data["alerts"] = {}
+                monitoring_service.alerts.save(force=True)
+        except Exception:
+            pass
     if requests is not None:
         try:
             requests.delete(scoped_alert_url("active_alerts"), timeout=3)
@@ -847,14 +873,22 @@ def scan_start(batch_id="", day_number=1, duration_hours=4, prev_baseline=None):
 
 def scan_record(det):
     """Track unique birds seen, and maintain cumulative details & day baseline metrics during this scan."""
+    if det.get("identity_uncertain"):
+        return
     with _scan_lock:
         if not _scan_state["active"]:
             return
-        track_id = det["track_id"]
+        track_id = int(det.get("track_id") or 0)
+        if track_id <= 0 or track_id > MAX_TRACKED_CHICKENS:
+            return
+        if track_id not in _scan_state["seen_ids"] and len(_scan_state["seen_ids"]) >= MAX_TRACKED_CHICKENS:
+            return
         tier = det.get("anomaly_tier", "Normal")
         curr_score = det.get("anomaly_score", 0)
         curr_summary = det.get("gemini_summary", "")
         curr_behavior = (det.get("behavior", "") or "stand").lower()
+        if curr_behavior in ("recumbent", "resting", "sleep", "sleeping", "sit", "sitting"):
+            curr_behavior = "rest"
         gemini_verified = det.get("gemini_verified", False)
         curr_motion = float(det.get("motion", 0.0) or 0.0)
 
@@ -878,16 +912,41 @@ def scan_record(det):
 
         tier_weights = {"Normal": 0, "Monitor": 1, "Suspicious": 2, "High Concern": 3}
         existing = _scan_state["chickens"].get(track_id)
+        now_zone_ts = time.time()
 
         if existing is None:
-            _scan_state["chickens"][track_id] = {
+            existing = {
                 "chicken_id": track_id,
+                "identity_id": det.get("identity_id") or "",
+                "visual_summary": det.get("visual_summary") or "",
+                "baseline_status": det.get("baseline_status") or "",
                 "anomaly_score": curr_score,
                 "anomaly_tier": tier,
                 "behavior": curr_behavior,
-                "gemini_summary": curr_summary
+                "gemini_summary": curr_summary,
+                "sample_count": 0,
+                "eating_samples": 0,
+                "drinking_samples": 0,
+                "feeding_duration_sec": 0.0,
+                "drinking_duration_sec": 0.0,
+                "feeding_events": 0,
+                "drinking_events": 0,
+                "_in_feeder": False,
+                "_in_waterer": False,
+                "_last_zone_ts": now_zone_ts,
             }
+            _scan_state["chickens"][track_id] = existing
+            dt_zone = 0.0
         else:
+            prev_zone_ts = float(existing.get("_last_zone_ts") or now_zone_ts)
+            dt_zone = min(2.0, max(0.0, now_zone_ts - prev_zone_ts))
+            existing["_last_zone_ts"] = now_zone_ts
+            if det.get("identity_id"):
+                existing["identity_id"] = det.get("identity_id")
+            if det.get("visual_summary"):
+                existing["visual_summary"] = det.get("visual_summary") or ""
+            if det.get("baseline_status"):
+                existing["baseline_status"] = det.get("baseline_status") or ""
             # If Gemini has rendered an authoritative verdict, override prior heuristic scores
             if gemini_verified:
                 existing["anomaly_tier"] = tier
@@ -901,6 +960,29 @@ def scan_record(det):
                 existing["gemini_summary"] = curr_summary
             if curr_behavior:
                 existing["behavior"] = curr_behavior
+
+        existing["sample_count"] = int(existing.get("sample_count", 0)) + 1
+        if curr_behavior in ("eating", "eat", "feed", "feeding"):
+            existing["eating_samples"] = int(existing.get("eating_samples", 0)) + 1
+            existing["feeding_duration_sec"] = float(existing.get("feeding_duration_sec", 0.0)) + dt_zone
+            _scan_state["feeding_duration_sec"] = float(_scan_state.get("feeding_duration_sec", 0.0)) + dt_zone
+            if not existing.get("_in_feeder", False):
+                existing["_in_feeder"] = True
+                existing["feeding_events"] = int(existing.get("feeding_events", 0)) + 1
+                _scan_state["feeding_events"] = int(_scan_state.get("feeding_events", 0)) + 1
+        else:
+            existing["_in_feeder"] = False
+
+        if curr_behavior in ("drinking", "drink"):
+            existing["drinking_samples"] = int(existing.get("drinking_samples", 0)) + 1
+            existing["drinking_duration_sec"] = float(existing.get("drinking_duration_sec", 0.0)) + dt_zone
+            _scan_state["drinking_duration_sec"] = float(_scan_state.get("drinking_duration_sec", 0.0)) + dt_zone
+            if not existing.get("_in_waterer", False):
+                existing["_in_waterer"] = True
+                existing["drinking_events"] = int(existing.get("drinking_events", 0)) + 1
+                _scan_state["drinking_events"] = int(_scan_state.get("drinking_events", 0)) + 1
+        else:
+            existing["_in_waterer"] = False
 
 
 def send_scan_summary_sms(barn_name, total, warnings, alerts, duration_sec=0.0):
@@ -952,10 +1034,24 @@ def scan_stop(barn_name=""):
         day_number = _scan_state.get("day_number", 1)
         duration_hours = _scan_state.get("duration_hours", 4)
         behavior_counts = Counter(_scan_state["behavior_counts"])
+        feeding_duration_sec = round(float(_scan_state.get("feeding_duration_sec", 0.0) or 0.0), 1)
+        drinking_duration_sec = round(float(_scan_state.get("drinking_duration_sec", 0.0) or 0.0), 1)
+        feeding_events = int(_scan_state.get("feeding_events", 0) or 0)
+        drinking_events = int(_scan_state.get("drinking_events", 0) or 0)
         motion_sum = _scan_state["motion_sum"]
         sample_count = _scan_state["sample_count"]
         prev_baseline = _scan_state.get("prev_baseline")
-        chickens_copy = list(_scan_state["chickens"].values())
+        chickens_copy = []
+        for ch_entry in _scan_state["chickens"].values():
+            cleaned = {k: v for k, v in ch_entry.items() if not str(k).startswith("_")}
+            ch_samples = max(1, int(cleaned.get("sample_count", 0) or 0))
+            cleaned["eating_pct"] = round((int(cleaned.get("eating_samples", 0) or 0) / ch_samples) * 100.0, 1)
+            cleaned["drinking_pct"] = round((int(cleaned.get("drinking_samples", 0) or 0) / ch_samples) * 100.0, 1)
+            cleaned["feeding_duration_sec"] = round(float(cleaned.get("feeding_duration_sec", 0.0) or 0.0), 1)
+            cleaned["drinking_duration_sec"] = round(float(cleaned.get("drinking_duration_sec", 0.0) or 0.0), 1)
+            cleaned["feeding_events"] = int(cleaned.get("feeding_events", 0) or 0)
+            cleaned["drinking_events"] = int(cleaned.get("drinking_events", 0) or 0)
+            chickens_copy.append(cleaned)
         _scan_state["active"] = False
         _scan_state["started_at"] = 0.0
         _scan_state["seen_ids"] = set()
@@ -964,6 +1060,10 @@ def scan_stop(barn_name=""):
         _scan_state["critical_immobile_ids"] = set()
         _scan_state["chickens"] = {}
         _scan_state["behavior_counts"] = Counter()
+        _scan_state["feeding_duration_sec"] = 0.0
+        _scan_state["drinking_duration_sec"] = 0.0
+        _scan_state["feeding_events"] = 0
+        _scan_state["drinking_events"] = 0
         _scan_state["motion_sum"] = 0.0
         _scan_state["sample_count"] = 0
         _scan_state["video_rel_path"] = ""
@@ -988,64 +1088,208 @@ def scan_stop(barn_name=""):
 
     duration = max(0.0, time.time() - started) if started else 0.0
 
-    # Compute Day Baseline percentages & Day Verdict
+    # Compute Day Baseline percentages
     total_samples = max(1, sample_count)
     walk_pct = round((behavior_counts.get("walk", 0) / total_samples) * 100.0, 1)
-    peck_pct = round((behavior_counts.get("peck", 0) / total_samples) * 100.0, 1)
-    rest_pct = round(((behavior_counts.get("rest", 0) + behavior_counts.get("sleep", 0)) / total_samples) * 100.0, 1)
+    eating_count = behavior_counts.get("eating", 0) + behavior_counts.get("eat", 0) + behavior_counts.get("feed", 0) + behavior_counts.get("feeding", 0)
+    drinking_count_samples = behavior_counts.get("drinking", 0) + behavior_counts.get("drink", 0)
+    eating_pct = round((eating_count / total_samples) * 100.0, 1)
+    drinking_pct = round((drinking_count_samples / total_samples) * 100.0, 1)
+    peck_pct = round(
+        (behavior_counts.get("peck", 0) + eating_count + drinking_count_samples) / total_samples * 100.0,
+        1,
+    )
+    rest_pct = round(
+        (
+            behavior_counts.get("rest", 0)
+            + behavior_counts.get("sleep", 0)
+            + behavior_counts.get("resting", 0)
+            + behavior_counts.get("recumbent", 0)
+        ) / total_samples * 100.0,
+        1,
+    )
     stand_pct = round((behavior_counts.get("stand", 0) / total_samples) * 100.0, 1)
-    recumbent_pct = round((behavior_counts.get("recumbent", 0) / total_samples) * 100.0, 1)
+    recumbent_pct = 0.0
     avg_motion = round(motion_sum / total_samples, 2) if sample_count > 0 else 0.0
     dominant_behavior = behavior_counts.most_common(1)[0][0] if behavior_counts else "stand"
-
-    # Compare today's activity against cumulative previous days' baseline (Days 1..N-1) & yesterday
     active_today = round(walk_pct + peck_pct, 1)
-    verdict_reason = ""
-    activity_drop = 0.0
-    yesterday_drop = 0.0
-    recumbent_rise = 0.0
-    prev_days_count = 0
-    if isinstance(prev_baseline, dict) and sample_count > 0:
-        prev_days_count = int(prev_baseline.get("days_count") or 1)
-        prev_active = float(prev_baseline.get("walk_pct", 0.0)) + float(prev_baseline.get("peck_pct", 0.0))
-        prev_recumbent = float(prev_baseline.get("recumbent_pct", 0.0))
-        last_day_active = float(prev_baseline.get("last_day_active_pct", prev_active))
-        activity_drop = round(prev_active - active_today, 1)
-        yesterday_drop = round(last_day_active - active_today, 1)
-        recumbent_rise = round(recumbent_pct - prev_recumbent, 1)
 
-    baseline_label = "Day 1 baseline" if prev_days_count <= 1 else f"Days 1–{prev_days_count} baseline"
+    # Finalize persistent multi-day monitoring & baseline evaluation FIRST so scan
+    # verdicts use completed multi-day baselines rather than short seconds/minutes.
+    monitoring_result = {}
+    if monitoring_service is not None:
+        try:
+            monitoring_result = monitoring_service.finish_scan(timestamp=time.time())
+            threading.Thread(
+                target=sync_monitoring_state_to_firebase, args=(True,), daemon=True
+            ).start()
+        except Exception as exc:
+            print(f"[MONITOR] Notice finishing persistent scan: {exc}")
 
-    if critical_immobile_count > 0:
-        day_verdict = "Critical Alert"
-        verdict_reason = f"{critical_immobile_count} bird(s) immobile / unable to walk — immediate check required"
-    elif alerts > 0 or (isinstance(prev_baseline, dict) and (activity_drop >= 20.0 or yesterday_drop >= 20.0 or recumbent_rise >= 15.0)):
-        day_verdict = "Action Needed"
-        if alerts > 0:
-            verdict_reason = f"{alerts} high-concern bird(s) flagged during Day {day_number}"
+    baseline_updates = (monitoring_result.get("baseline_updates") or {}) if isinstance(monitoring_result, dict) else {}
+
+    if baseline_updates and not ALLOW_LIVE_SHORT_TERM_ALERTS:
+        # Authoritative multi-day baseline verdict per monitored chicken
+        base_alerts = 0
+        base_warnings = 0
+        base_critical = 0
+        alert_summaries = []
+        warning_summaries = []
+        min_consec_collected = None
+        req_days_target = 1
+        incomplete_seen = False
+
+        updates_by_identity = {}
+        for iid, upd in baseline_updates.items():
+            updates_by_identity[iid] = upd
+            cmp_res = upd.get("comparison") or {}
+            upd_meta = upd.get("update") or {}
+            req_days_target = int(cmp_res.get("min_days") or upd_meta.get("required_days") or 1)
+            consec_d = int(cmp_res.get("consecutive_days", upd_meta.get("consecutive_days", 0)) or 0)
+            if min_consec_collected is None or consec_d < min_consec_collected:
+                min_consec_collected = consec_d
+            if cmp_res.get("reason") == "monitoring_day_incomplete":
+                incomplete_seen = True
+            if cmp_res.get("ready"):
+                v = cmp_res.get("verdict")
+                c_cls = cmp_res.get("classification", "")
+                if v == "Needs Attention":
+                    base_alerts += 1
+                    if c_cls == "Critical":
+                        base_critical += 1
+                    if cmp_res.get("summary"):
+                        alert_summaries.append(cmp_res["summary"])
+                elif v == "Monitor":
+                    base_warnings += 1
+                    if cmp_res.get("summary"):
+                        warning_summaries.append(cmp_res["summary"])
+
+        alerts = base_alerts
+        warnings = base_warnings
+
+        for ch_entry in chickens_copy:
+            iid = ch_entry.get("identity_id") or ""
+            upd = updates_by_identity.get(iid) or {}
+            cmp_res = upd.get("comparison") or {}
+            upd_meta = upd.get("update") or {}
+            if cmp_res.get("ready") and cmp_res.get("verdict") == "Needs Attention":
+                ch_entry["anomaly_tier"] = "High Concern" if cmp_res.get("classification") == "Critical" else "Suspicious"
+                ch_entry["anomaly_score"] = 85 if cmp_res.get("classification") == "Critical" else 68
+                ch_entry["baseline_status"] = "established"
+                if cmp_res.get("summary"):
+                    ch_entry["gemini_summary"] = cmp_res["summary"]
+            elif cmp_res.get("ready") and cmp_res.get("verdict") == "Monitor":
+                ch_entry["anomaly_tier"] = "Monitor"
+                ch_entry["anomaly_score"] = 40
+                ch_entry["baseline_status"] = "established"
+            else:
+                ch_entry["anomaly_tier"] = "Normal"
+                ch_entry["anomaly_score"] = 0
+                ch_entry["baseline_status"] = upd_meta.get("baseline_status", ch_entry.get("baseline_status") or "collecting")
+                if cmp_res.get("explanation"):
+                    ch_entry["gemini_summary"] = cmp_res["explanation"]
+
+        if base_critical > 0:
+            day_verdict = "Critical Alert"
+            verdict_reason = alert_summaries[0] if alert_summaries else f"{base_critical} bird(s) deviated critically from established baseline"
+        elif base_alerts > 0:
+            day_verdict = "Action Needed"
+            verdict_reason = alert_summaries[0] if alert_summaries else f"{base_alerts} bird(s) showed multi-day baseline deviation"
+        elif base_warnings > 0:
+            day_verdict = "Monitor Closely"
+            verdict_reason = warning_summaries[0] if warning_summaries else f"{base_warnings} bird(s) showed mild baseline shift"
+        elif total > 0:
+            day_verdict = "Healthy"
+            if incomplete_seen and (min_consec_collected or 0) < req_days_target:
+                verdict_reason = (
+                    f"Behavior saved to Firebase ({min_consec_collected or 0}/{req_days_target} learned baseline). "
+                    "Needs >=1.0h monitoring before day-level baseline anomaly comparison."
+                )
+            elif (min_consec_collected or 0) < req_days_target:
+                verdict_reason = (
+                    f"Learning individual baseline ({min_consec_collected or 0}/{req_days_target} baseline(s)) — "
+                    "recorded to Firebase; anomaly detection activates once a baseline day is saved."
+                )
+            else:
+                verdict_reason = (
+                    f"Behavior saved ({min_consec_collected or 0} baseline(s) recorded). "
+                    "Monitoring session < 1.0h; day-level comparison runs on full monitoring sessions."
+                    if incomplete_seen
+                    else f"Behavior consistent with learned baseline (Active {active_today}%, dominant: {dominant_behavior})"
+                )
         else:
-            drop_val = max(activity_drop, yesterday_drop)
-            verdict_reason = f"Active movement dropped by {drop_val}% vs {baseline_label}"
-    elif warnings > 0 or (isinstance(prev_baseline, dict) and (activity_drop >= 10.0 or yesterday_drop >= 10.0)):
-        day_verdict = "Monitor Closely"
-        if warnings > 0:
-            verdict_reason = f"{warnings} warning bird(s) observed during Day {day_number}"
+            day_verdict = "No Birds Detected"
+            verdict_reason = "No chickens were detected in camera view"
+    elif monitoring_service is not None and not ALLOW_LIVE_SHORT_TERM_ALERTS:
+        # No established baseline yet (short test / initial day before first baseline is saved)
+        alerts = 0
+        warnings = 0
+        for ch_entry in chickens_copy:
+            ch_entry["anomaly_tier"] = "Normal"
+            ch_entry["anomaly_score"] = 0
+            ch_entry["baseline_status"] = ch_entry.get("baseline_status") or "collecting"
+        if total > 0:
+            day_verdict = "Healthy"
+            verdict_reason = (
+                f"Learning initial baseline behavior (Day {day_number}, Walk {walk_pct}%, Peck {peck_pct}%, Rest {rest_pct}%). "
+                "Anomaly comparison activates once the initial baseline is learned."
+            )
         else:
-            drop_val = max(activity_drop, yesterday_drop)
-            verdict_reason = f"Mild activity dip (-{drop_val}%) compared to {baseline_label}"
-    elif total > 0:
-        day_verdict = "Healthy"
-        if isinstance(prev_baseline, dict):
-            verdict_reason = f"Consistent with {baseline_label} (Active {active_today}%, dominant: {dominant_behavior})"
-        else:
-            verdict_reason = f"Normal flock activity (Walk {walk_pct}%, Peck {peck_pct}%, Rest {rest_pct}%)"
+            day_verdict = "No Birds Detected"
+            verdict_reason = "No chickens were detected in camera view"
     else:
-        day_verdict = "No Birds Detected"
-        verdict_reason = "No chickens were detected in camera view"
+        verdict_reason = ""
+        activity_drop = 0.0
+        yesterday_drop = 0.0
+        recumbent_rise = 0.0
+        prev_days_count = 0
+        if isinstance(prev_baseline, dict) and sample_count > 0:
+            prev_days_count = int(prev_baseline.get("days_count") or 1)
+            prev_active = float(prev_baseline.get("walk_pct", 0.0)) + float(prev_baseline.get("peck_pct", 0.0))
+            prev_recumbent = float(prev_baseline.get("recumbent_pct", 0.0))
+            last_day_active = float(prev_baseline.get("last_day_active_pct", prev_active))
+            activity_drop = round(prev_active - active_today, 1)
+            yesterday_drop = round(last_day_active - active_today, 1)
+            recumbent_rise = round(recumbent_pct - prev_recumbent, 1)
+
+        baseline_label = "Day 1 baseline" if prev_days_count <= 1 else f"Days 1–{prev_days_count} baseline"
+
+        if critical_immobile_count > 0:
+            day_verdict = "Critical Alert"
+            verdict_reason = f"{critical_immobile_count} bird(s) immobile / unable to walk — immediate check required"
+        elif alerts > 0 or (isinstance(prev_baseline, dict) and (activity_drop >= 20.0 or yesterday_drop >= 20.0 or recumbent_rise >= 15.0)):
+            day_verdict = "Action Needed"
+            if alerts > 0:
+                verdict_reason = f"{alerts} high-concern bird(s) flagged during Day {day_number}"
+            else:
+                drop_val = max(activity_drop, yesterday_drop)
+                verdict_reason = f"Active movement dropped by {drop_val}% vs {baseline_label}"
+        elif warnings > 0 or (isinstance(prev_baseline, dict) and (activity_drop >= 10.0 or yesterday_drop >= 10.0)):
+            day_verdict = "Monitor Closely"
+            if warnings > 0:
+                verdict_reason = f"{warnings} warning bird(s) observed during Day {day_number}"
+            else:
+                drop_val = max(activity_drop, yesterday_drop)
+                verdict_reason = f"Mild activity dip (-{drop_val}%) compared to {baseline_label}"
+        elif total > 0:
+            day_verdict = "Healthy"
+            if isinstance(prev_baseline, dict):
+                verdict_reason = f"Consistent with {baseline_label} (Active {active_today}%, dominant: {dominant_behavior})"
+            else:
+                verdict_reason = f"Normal flock activity (Walk {walk_pct}%, Peck {peck_pct}%, Rest {rest_pct}%)"
+        else:
+            day_verdict = "No Birds Detected"
+            verdict_reason = "No chickens were detected in camera view"
 
     day_baseline = {
         "walk_pct": walk_pct,
         "peck_pct": peck_pct,
+        "eating_pct": eating_pct,
+        "drinking_pct": drinking_pct,
+        "feeding_duration_sec": feeding_duration_sec,
+        "drinking_duration_sec": drinking_duration_sec,
+        "feeding_events": feeding_events,
+        "drinking_events": drinking_events,
         "rest_pct": rest_pct,
         "stand_pct": stand_pct,
         "recumbent_pct": recumbent_pct,
@@ -1074,13 +1318,6 @@ def scan_stop(barn_name=""):
     else:
         print("[SMS] Scan complete with 0 warnings/alerts — skipping summary SMS.")
 
-    monitoring_result = {}
-    if monitoring_service is not None:
-        try:
-            monitoring_result = monitoring_service.finish_scan(timestamp=time.time())
-        except Exception as exc:
-            print(f"[MONITOR] Notice finishing persistent scan: {exc}")
-
     ill_count = warnings + alerts
     healthy_count = max(0, total - ill_count)
     summary = {
@@ -1102,6 +1339,12 @@ def scan_stop(barn_name=""):
         "monitoring": monitoring_result.get("day_status", {}),
         "monitoring_day": monitoring_result.get("day", {}),
         "monitoring_baselines": monitoring_result.get("baseline_updates", {}),
+        "combined_summaries": {
+            identity_id: (record or {}).get("combined_summary", {})
+            for identity_id, record in (
+                (monitoring_result.get("day", {}) or {}).get("identities", {}) or {}
+            ).items()
+        },
         "persistent_identities": monitoring_service.get_identities() if monitoring_service is not None else []
     }
     print(f"[SCAN] Day {day_number} Complete ({day_verdict}) — {total} birds, {warnings} warnings, {alerts} alerts, "
@@ -1213,7 +1456,7 @@ _PERSISTENT_STATE_TIER = {
 }
 
 
-def build_persistent_alert_payload(record, identity_label=None, now=None):
+def build_persistent_alert_payload(record, identity_label=None, now=None, evidence=None):
     """One identity-keyed alert document for Firebase / persistent_alerts.
 
     The app can therefore reconstruct the alert from the stable identity, not
@@ -1230,6 +1473,12 @@ def build_persistent_alert_payload(record, identity_label=None, now=None):
         and last_seen > 0.0
         and (now - last_seen) >= PERSISTENT_ALERT_REVIEW_SEC
     )
+    evidence = evidence if isinstance(evidence, dict) else {}
+    explanation = str(evidence.get("explanation") or "")
+    classification = str(
+        evidence.get("classification")
+        or ("Healthy" if state == "Healthy" else ("Critical" if state == "Critical Alert" else "Warning"))
+    )
     return {
         "identity_id": identity_id,
         "identity_label": identity_label or identity_id,
@@ -1237,8 +1486,15 @@ def build_persistent_alert_payload(record, identity_label=None, now=None):
         "state": state,
         "severity": _PERSISTENT_STATE_SEVERITY.get(state, "Medium"),
         "anomaly_tier": _PERSISTENT_STATE_TIER.get(state, "Monitor"),
-        "reason": f"Persistent monitoring: {state}",
-        "gemini_summary": f"Persistent monitoring: {state}",
+        "classification": classification,
+        "reason": explanation or f"Persistent monitoring: {state}",
+        "explanation": explanation,
+        "deviations": list(evidence.get("deviations") or []),
+        "baseline_reliability": evidence.get("reliability") or {},
+        "profile": evidence.get("profile") or {},
+        "current_observations": evidence.get("current_observations") or {},
+        "monitoring_period": evidence.get("monitoring_period") or {},
+        "gemini_summary": explanation or f"Persistent monitoring: {state}",
         "gemini_evaluated": False,
         "verdict_source": "persistent_monitoring",
         "source": "persistent_monitoring",
@@ -1280,6 +1536,15 @@ def _sync_persistent_alerts_now():
     except Exception:
         return
 
+    try:
+        summaries = service.get_combined_summaries()
+        latest_evidence = {
+            identity_id: (items[-1] if items else {})
+            for identity_id, items in summaries.items()
+        }
+    except Exception:
+        latest_evidence = {}
+
     now = time.time()
     active_ids = set()
     for record in active:
@@ -1288,7 +1553,10 @@ def _sync_persistent_alerts_now():
             continue
         active_ids.add(identity_id)
         payload = build_persistent_alert_payload(
-            record, identity_label=labels.get(identity_id), now=now
+            record,
+            identity_label=labels.get(identity_id),
+            now=now,
+            evidence=latest_evidence.get(identity_id),
         )
         cache_key = (
             payload["alert_state"],
@@ -1334,6 +1602,211 @@ def sync_persistent_alerts_to_firebase(force=False):
     threading.Thread(target=_sync_persistent_alerts_now, daemon=True).start()
 
 
+_cloud_state_sync_lock = threading.Lock()
+_last_cloud_state_sync = 0.0
+CLOUD_STATE_SYNC_SEC = 30.0
+
+# A node whose deployed rules deny the edge server would otherwise be retried on
+# every sync tick and flood the log with the same 401. Back off per node instead
+# so healthy nodes (for example chicken_baselines) keep syncing.
+CLOUD_NODE_BACKOFF_BASE_SEC = float(
+    os.environ.get("POULTRYSENSE_CLOUD_BACKOFF_SEC", "300") or 300
+)
+CLOUD_NODE_BACKOFF_MAX_SEC = float(
+    os.environ.get("POULTRYSENSE_CLOUD_BACKOFF_MAX_SEC", "3600") or 3600
+)
+_cloud_node_state_lock = threading.Lock()
+_cloud_node_failures = {}  # node -> {failures, next_attempt, status, logged}
+
+
+def _scoped_cloud_node_url(node):
+    owner = get_firebase_alert_owner()
+    if owner:
+        return f"{FIREBASE_DATABASE_URL}/{node}/{owner}.json"
+    return f"{FIREBASE_DATABASE_URL}/{node}/default.json"
+
+
+def _cloud_node_in_backoff(node):
+    """Return True while a failed node is cooling down; skips its request."""
+    with _cloud_node_state_lock:
+        entry = _cloud_node_failures.get(node)
+        if not entry:
+            return False
+        return time.time() < entry["next_attempt"]
+
+
+def _record_cloud_node_failure(node, status, detail=None):
+    """Track a failed node write and log each distinct problem only once."""
+    now = time.time()
+    with _cloud_node_state_lock:
+        entry = _cloud_node_failures.get(node)
+        if entry is None:
+            entry = {"failures": 0, "next_attempt": 0.0, "status": None, "logged": False}
+            _cloud_node_failures[node] = entry
+        entry["failures"] += 1
+        delay = min(
+            CLOUD_NODE_BACKOFF_MAX_SEC,
+            CLOUD_NODE_BACKOFF_BASE_SEC * (2 ** (entry["failures"] - 1)),
+        )
+        entry["next_attempt"] = now + delay
+        first_report = not entry["logged"] or entry["status"] != status
+        entry["status"] = status
+        entry["logged"] = True
+        failures = entry["failures"]
+    if first_report:
+        if status == "network":
+            print(
+                f"[Firebase] {node} access error: {detail}. "
+                f"Retrying in {delay:.0f}s (further errors suppressed)."
+            )
+        else:
+            print(
+                f"[Firebase] {node} access rejected (HTTP {status}); the deployed "
+                f"rules reject unauthenticated access. Retrying in {delay:.0f}s "
+                f"(further errors suppressed)."
+            )
+
+
+def _record_cloud_node_success(node):
+    with _cloud_node_state_lock:
+        entry = _cloud_node_failures.pop(node, None)
+    if entry and entry.get("logged"):
+        print(f"[Firebase] {node} writes recovered.")
+
+
+def _put_cloud_node(node, value):
+    """PUT one monitoring node and surface denied/failed writes once per node.
+
+    The edge server uses unauthenticated REST, so a permission error otherwise
+    fails silently and the app keeps showing stale baselines. Denied nodes back
+    off instead of retrying every sync tick, which keeps other nodes healthy.
+    """
+    if _cloud_node_in_backoff(node):
+        return False
+    try:
+        resp = requests.put(_scoped_cloud_node_url(node), json=value, timeout=4)
+    except Exception as exc:
+        _record_cloud_node_failure(node, "network", exc)
+        return False
+    status = getattr(resp, "status_code", 0)
+    if status and status >= 400:
+        _record_cloud_node_failure(node, status)
+        return False
+    _record_cloud_node_success(node)
+    return True
+
+
+def sync_monitoring_state_to_firebase(force=False):
+    """Persist chicken profiles, auto-assigned colors, baselines, and daily records to Firebase RTDB."""
+    global _last_cloud_state_sync
+    service = monitoring_service
+    req = requests
+    if service is None or req is None:
+        return False
+    now = time.time()
+    with _cloud_state_sync_lock:
+        if not force and (now - _last_cloud_state_sync) < CLOUD_STATE_SYNC_SEC:
+            return False
+        _last_cloud_state_sync = now
+    try:
+        state = service.export_cloud_state()
+        wrote = False
+        if state.get("profiles"):
+            wrote = _put_cloud_node("chicken_profiles", state["profiles"]) or wrote
+        if state.get("baselines"):
+            wrote = _put_cloud_node("chicken_baselines", state["baselines"]) or wrote
+        if state.get("daily_records"):
+            wrote = _put_cloud_node("chicken_daily_records", state["daily_records"]) or wrote
+        return wrote
+    except Exception as exc:
+        print(f"[Firebase] Notice syncing chicken profiles/baselines: {exc}")
+        return False
+
+
+def restore_monitoring_state_from_firebase():
+    """Retrieve persisted chicken profiles, colors, baselines, and daily records from Firebase RTDB."""
+    service = monitoring_service
+    req = requests
+    if service is None or req is None:
+        return {"profiles": 0, "baselines": 0, "daily_records": 0}
+    payload = {}
+    for node, key in (
+        ("chicken_profiles", "profiles"),
+        ("chicken_baselines", "baselines"),
+        ("chicken_daily_records", "daily_records"),
+    ):
+        if _cloud_node_in_backoff(node):
+            continue
+        try:
+            resp = req.get(_scoped_cloud_node_url(node), timeout=3)
+        except Exception as exc:
+            _record_cloud_node_failure(node, "network", exc)
+            continue
+        status = getattr(resp, "status_code", 0)
+        if status and status >= 400:
+            _record_cloud_node_failure(node, status)
+            continue
+        if status == 200:
+            try:
+                val = resp.json()
+            except Exception:
+                continue
+            if isinstance(val, dict):
+                payload[key] = val
+            _record_cloud_node_success(node)
+    if not payload:
+        return {"profiles": 0, "baselines": 0, "daily_records": 0}
+    res = service.import_cloud_state(payload)
+    return res
+
+
+def sync_zones_to_firebase(zones_state=None):
+    """Persist feeder & waterer ROI zones to Firebase RTDB (/system_control/roi_zones)."""
+    req = requests
+    if req is None:
+        return False
+    try:
+        from pipeline.zones import get_zones_state
+        state = zones_state if isinstance(zones_state, dict) else get_zones_state()
+        url = f"{FIREBASE_DATABASE_URL}/system_control/roi_zones.json"
+        resp = req.put(url, json=state, timeout=4)
+        return bool(200 <= getattr(resp, "status_code", 0) < 300)
+    except Exception as exc:
+        print(f"[Firebase] Notice syncing roi_zones: {exc}")
+        return False
+
+
+def restore_zones_from_firebase():
+    """Merge remote Firebase roi_zones with local data/zones.json by updated_at timestamp."""
+    req = requests
+    if req is None:
+        return {}
+    try:
+        from pipeline.zones import apply_zones_state, get_zones_state
+        url = f"{FIREBASE_DATABASE_URL}/system_control/roi_zones.json"
+        resp = req.get(url, timeout=3)
+        if getattr(resp, "status_code", 0) == 200:
+            remote = resp.json()
+            if isinstance(remote, dict):
+                local_state = get_zones_state()
+                remote_ts = int(remote.get("updated_at", 0) or 0)
+                local_ts = int(local_state.get("updated_at", 0) or 0)
+                if remote_ts > local_ts:
+                    zones = apply_zones_state(remote)
+                    print(f"[Firebase] Restored feeder/waterer ROI zones: {list(zones.keys())}")
+                    return zones
+                elif local_ts > remote_ts and local_state.get("zones"):
+                    sync_zones_to_firebase(local_state)
+                    return local_state.get("zones", {})
+        local_state = get_zones_state()
+        if local_state.get("zones"):
+            sync_zones_to_firebase(local_state)
+        return local_state.get("zones", {})
+    except Exception as exc:
+        print(f"[Firebase] Notice restoring roi_zones: {exc}")
+        return {}
+
+
 TRACKER_NAME = os.environ.get("POULTRYSENSE_TRACKER", "botsort").strip().lower()
 TRACKER_YAML = os.path.join(SCRIPT_DIR, "pipeline", TRACKER_NAME + ".yaml")
 if not os.path.exists(TRACKER_YAML):
@@ -1369,8 +1842,8 @@ POSTURE_LABELS = {
     "peck": "Feeding / pecking at ground",
     "stand": "Standing upright (alert, looking at surroundings)",
     "walk": "Walking (locomotion across pen)",
-    "rest": "Resting calmly / sleeping with eyes closed",
-    "recumbent": "Recumbent / down on ground / unable to stand",
+    "rest": "Resting / lying calmly on litter",
+    "resting": "Resting / lying calmly on litter",
 }
 HEALTH_NAMES = {0: "Healthy", 1: "Unhealthy"}
 
@@ -1402,6 +1875,7 @@ latest_sensor_data = {
     "last_updated": 0
 }
 frame_lock = threading.Lock()
+frame_cond = threading.Condition(frame_lock)
 server_stop_event = threading.Event()  # set by /server/stop to gracefully stop the AI server
 server_paused = threading.Event()      # set by /server/pause (or Firebase) to pause detection
 
@@ -1466,8 +1940,8 @@ REID_DEVICE = os.environ.get("POULTRYSENSE_REID_DEVICE", "cpu").strip().lower()
 DEBUG_TRACK = os.environ.get("POULTRYSENSE_DEBUG_TRACK", "").strip().lower() in {"1", "true", "yes"}
 # Secondary classifiers are intentionally bounded. New evidence replaces stale
 # work instead of allowing a backlog to consume all available compute.
-CLASSIFIER_INTERVAL_SEC = float(os.environ.get("POULTRYSENSE_CLASSIFIER_INTERVAL_SEC", "6.0"))
-HEALTH_CLASSIFIER_INTERVAL_SEC = float(os.environ.get("POULTRYSENSE_HEALTH_CLASSIFIER_INTERVAL_SEC", "15.0"))
+CLASSIFIER_INTERVAL_SEC = float(os.environ.get("POULTRYSENSE_CLASSIFIER_INTERVAL_SEC", "2.0"))
+HEALTH_CLASSIFIER_INTERVAL_SEC = float(os.environ.get("POULTRYSENSE_HEALTH_CLASSIFIER_INTERVAL_SEC", "5.0"))
 # Sampling cadence for the rolling 3-minute behavior history. 2 Hz is enough
 # for a farm-health alert and keeps the per-frame work bounded; the old 999 s
 # value meant the history was effectively never refreshed.
@@ -1480,6 +1954,10 @@ behavior_baseline_cache = {}
 
 # Limit active tracked subjects: fixed system capacity for 10 chickens
 MAX_TRACKED_CHICKENS = int(os.environ.get("POULTRYSENSE_MAX_TRACKED_CHICKENS", "10"))
+# Default to back-paint color confirmation + persistent color-to-ID assignment across days.
+AUTO_IDENTITY_ENABLED = os.environ.get("POULTRYSENSE_AUTO_IDENTITY", "0").strip().lower() not in {"0", "false", "no"}
+COLOR_CONFIRM_WAIT_FRAMES = max(1, int(os.environ.get("POULTRYSENSE_COLOR_CONFIRM_FRAMES", "5")))
+track_uncertain_display_ids = {}  # raw_id -> ephemeral display slot (>= 101) for uncertain identities
 
 # --- Persistent individual monitoring (identity, daily stats, 7-day baseline, alerts) ---
 # Everything is opt-out so an older deployment can disable it with
@@ -1564,6 +2042,9 @@ class ChickenBehaviorHistory:
                 "feed_pct": 25.0,
                 "drink_pct": 5.0,
                 "rest_pct": 20.0,
+                "rest_lying_pct": 10.0,
+                "stand_pct": 10.0,
+                "active_pct": 75.0,
                 "avg_motion": 2.5,
                 "isolation_pct": 0.0,
                 "continuous_inactivity_sec": 0.0,
@@ -1573,9 +2054,13 @@ class ChickenBehaviorHistory:
         total = len(q)
         observed_sec = max(0.1, current_time - q[0][0])
         walk_cnt = sum(1 for _, b, _, _, _ in q if b == "walk")
-        feed_cnt = sum(1 for _, b, _, _, _ in q if b == "peck")
-        drink_cnt = sum(1 for _, b, _, _, _ in q if b == "drink")
+        feed_cnt = sum(1 for _, b, _, _, _ in q if (b or "").lower() in ("peck", "eating"))
+        drink_cnt = sum(1 for _, b, _, _, _ in q if (b or "").lower() in ("drink", "drinking"))
         rest_cnt = sum(1 for _, b, _, _, _ in q if b in ("stand", "sit", "rest", "sleep", "recumbent"))
+        # Separately track lying/resting vs standing so they can be compared with
+        # the per-chicken daily baseline (which stores rest_lying_pct).
+        rest_lying_cnt = sum(1 for _, b, _, _, _ in q if b in ("sit", "rest", "sleep", "recumbent"))
+        stand_cnt = sum(1 for _, b, _, _, _ in q if b == "stand")
         iso_cnt = sum(1 for _, _, _, iso, _ in q if iso)
         avg_motion = float(np.mean([m for _, _, m, _, _ in q]))
 
@@ -1593,6 +2078,9 @@ class ChickenBehaviorHistory:
             "feed_pct": round((feed_cnt / total) * 100.0, 1),
             "drink_pct": round((drink_cnt / total) * 100.0, 1),
             "rest_pct": round((rest_cnt / total) * 100.0, 1),
+            "rest_lying_pct": round((rest_lying_cnt / total) * 100.0, 1),
+            "stand_pct": round((stand_cnt / total) * 100.0, 1),
+            "active_pct": round(((walk_cnt + feed_cnt + drink_cnt) / total) * 100.0, 1),
             "avg_motion": round(avg_motion, 2),
             "isolation_pct": round((iso_cnt / total) * 100.0, 1),
             "continuous_inactivity_sec": round(inact_sec, 1),
@@ -1623,160 +2111,218 @@ class ChickenBehaviorHistory:
 
 class AnomalyDetectionEngine:
     """
-    Computes 5-component weighted Anomaly Score (0–100) per chicken:
-      - Activity anomaly: 35%
-      - Feeding anomaly:  25%
-      - Movement anomaly: 20%
-      - Isolation:        10%
-      - Posture anomaly:  10%
+    Baseline-driven individual anomaly evaluation.
 
-    Tiers:
-      0–29:   Normal
-      30–59:  Monitor
-      60–79:  Suspicious  (Triggers Gemini 2.5 Escalation)
-      80–100: High Concern (Immediate Critical Alert)
+    The chicken's own multi-day behavioral baseline is the primary reference.
+    Fixed durations (standing/resting/not moving for N seconds or minutes) are
+    supporting context only: they can never create an anomaly on their own.
+
+    Deviation indicators are compared with the individual baseline:
+      - Activity / walking
+      - Feeding
+      - Movement level
+      - Resting / lying
+      - Isolation
+
+    Tiers (existing app vocabulary):
+      0–29:   Normal        (Healthy)
+      30–59:  Monitor       (Warning)
+      60–79:  Suspicious    (Warning — triggers Gemini escalation)
+      80–100: High Concern  (Critical)
+
+    While the baseline is still being established, baseline-based anomaly
+    classification is withheld; only strong visual/posture evidence (or an
+    acute collapse) may escalate immediately.
     """
     @staticmethod
-    def compute_anomaly(stats, baseline, unhealthy_prob, is_isolated, stationary_sec, behavior_label="stand"):
-        observed_sec = stats.get("observed_sec", 0.0)
+    def compute_anomaly(
+        stats,
+        baseline,
+        unhealthy_prob,
+        is_isolated,
+        stationary_sec,
+        behavior_label="stand",
+        individual_baseline=None,
+        baseline_trusted=False,
+        last_day_baseline=None,
+    ):
+        observed_sec = float(stats.get("observed_sec", 0.0) or 0.0)
+        ind = individual_baseline if isinstance(individual_baseline, dict) else {}
+        last_d = last_day_baseline if isinstance(last_day_baseline, dict) else {}
+        stationary_sec = float(stationary_sec or 0.0)
 
-        # 1. Activity / Lethargy sub-score (0-100, weight 0.35)
-        # Chickens normally stand/rest for 15-30s. Only prolonged immobility indicates lethargy.
-        if stationary_sec >= 90.0:
-            act_score = 100.0
-        elif stationary_sec >= 45.0:
-            act_score = 60.0 + (stationary_sec - 45.0) * (40.0 / 45.0)
-        elif stationary_sec >= 25.0:
-            act_score = 25.0 + (stationary_sec - 25.0) * (35.0 / 20.0)
-        elif stats["rest_pct"] > 85.0 and observed_sec >= 45.0:
-            act_score = 30.0
-        else:
-            act_score = 0.0
+        walk_pct = float(stats.get("walk_pct", 0.0) or 0.0)
+        feed_pct = float(stats.get("feed_pct", 0.0) or 0.0)
+        rest_lying_pct = float(stats.get("rest_lying_pct", stats.get("rest_pct", 0.0)) or 0.0)
+        avg_motion = float(stats.get("avg_motion", 0.0) or 0.0)
+        isolation_pct = float(stats.get("isolation_pct", 0.0) or 0.0)
 
-        # 2. Feeding sub-score (0-100, weight 0.20)
-        # Chickens forage intermittently. Do NOT penalize feeding until observed for at least 45s.
-        if observed_sec >= 45.0:
-            base_feed = baseline.get("feed_pct", 25.0)
-            feed_drop = max(0.0, base_feed - stats["feed_pct"])
-            feed_score = min(100.0, (feed_drop / max(1.0, base_feed)) * 100.0) if base_feed > 5.0 else 0.0
-            if stats["feed_pct"] == 0.0 and observed_sec >= 90.0:
-                feed_score = max(feed_score, 60.0)
-        else:
-            feed_score = 0.0
-
-        # 3. Movement / Optical-flow sub-score (0-100, weight 0.15)
-        # Only penalize low motion if observed for >= 20s and chicken is actually immobile
-        if observed_sec >= 20.0:
-            if stats["avg_motion"] < 0.4 and stationary_sec >= 25.0:
-                motion_score = 75.0
-            elif stats["avg_motion"] < 0.8 and stationary_sec >= 15.0:
-                motion_score = 40.0
-            elif stats["avg_motion"] < 1.5:
-                motion_score = 15.0
-            else:
-                motion_score = 0.0
-        else:
-            motion_score = 0.0
-
-        # 4. Spatial Isolation sub-score (0-100, weight 0.10)
-        # Isolation requires persistent edge positioning over sufficient observation time
-        if is_isolated and stats["isolation_pct"] >= 50.0 and observed_sec >= 20.0:
-            iso_score = 80.0
-        elif is_isolated and observed_sec >= 15.0:
-            iso_score = 30.0
-        else:
-            iso_score = 0.0
-
-        # 5. Posture / Visual anomaly sub-score (0-100, weight 0.20)
-        posture_score = min(100.0, unhealthy_prob * 100.0)
-
-        # Sleeping / Normal Resting Protection (Weeks et al. 2000, Febrer et al. 2006):
-        # Healthy chickens spend up to 60% of their time resting/sleeping with zero optical motion.
-        # If the bird is resting alongside the flock (not isolated) and shows healthy visual traits
-        # (unhealthy_prob < 0.35), prolonged immobility is normal resting/sleep, NOT sickness!
-        # BUT: if stationary_sec >= DAYTIME_RECUMBENT_THRESHOLD_SEC (60s), the immobility is too
-        # prolonged — even social resting should not clamp the score, so Gemini can evaluate.
-        is_social_rest = (
-            (not is_isolated)
-            and (stats.get("isolation_pct", 0.0) < 35.0)
-            and (stationary_sec < DAYTIME_RECUMBENT_THRESHOLD_SEC)
-        )
-        is_visually_healthy = (unhealthy_prob < 0.40)
-
-        if is_social_rest and is_visually_healthy:
-            act_score = min(act_score, 15.0)
-            feed_score = min(feed_score, 20.0)
-            motion_score = min(motion_score, 15.0)
-
-        # 5-Component Weighted Total
-        raw_score = (
-            0.35 * act_score +
-            0.20 * feed_score +
-            0.15 * motion_score +
-            0.10 * iso_score +
-            0.20 * posture_score
+        # Posture/visual classifier evidence is independent of elapsed time.
+        posture_score = min(100.0, max(0.0, float(unhealthy_prob or 0.0) * 100.0))
+        # Resting / lying down is a normal behaviour class, not pathology. Only
+        # this chicken's own established baseline may make it suspicious.
+        is_rest_posture = behavior_label in (
+            "rest", "recumbent", "sleep", "resting", "sleeping"
         )
 
-        # Ethological Locomotion Reality Check (Weeks et al. 2000, Dawkins et al. 2012):
-        # A chicken that is actively moving, walking, or foraging (peck/walk or stationary_sec < 5.0)
-        # is physiologically healthy and active. Moving chickens are strictly Normal / Healthy (Green Box).
-        is_actively_moving = (behavior_label in ("walk", "peck") or stationary_sec < 5.0 or stats.get("avg_motion", 0.0) >= 1.8)
-        if not is_actively_moving:
-            if behavior_label == "recumbent":
-                # True recumbency (down on ground / unable to stand)
-                if unhealthy_prob >= 0.65:
-                    raw_score = max(raw_score, 75.0 + (unhealthy_prob - 0.65) * 60.0)
-                elif unhealthy_prob >= 0.45:
-                    raw_score = max(raw_score, 50.0 + (unhealthy_prob - 0.45) * 50.0)
-            elif behavior_label in ("stand", "rest"):
-                # Standing upright or normal resting on litter is normal physiological behavior.
-                # A standing bird is alert on its legs — stationary standing is capped:
-                # - < 60s: Completely Normal / Healthy (Green Box, score <= 20)
-                # - >= 60s: Extended resting pause -> Monitor tier (WATCH, Cyan Box, score <= 45)
-                # A standing bird is NOT in acute pathology — NEVER jump to Suspicious (Attention) on standing!
-                if stationary_sec >= 60.0:
-                    raw_score = min(raw_score, 45.0)
-                else:
-                    raw_score = min(raw_score, 20.0)
+        deviations = []
+        magnitudes = []
+        act_score = feed_score = motion_score = iso_score = 0.0
+
+        def _compare_ref(ref_dict):
+            ref_bp = ref_dict.get("behavior_pct") if isinstance(ref_dict.get("behavior_pct"), dict) else {}
+            r_walk = float(ref_dict.get("walk", ref_bp.get("walk", 0.0)) or 0.0)
+            r_peck = float(ref_dict.get("peck", ref_bp.get("peck", 0.0)) or 0.0)
+            r_active = max(1.0, r_walk + r_peck)
+            c_active = walk_pct + feed_pct
+            r_act_drop = max(0.0, (r_active - c_active) / r_active * 100.0)
+
+            r_feed = max(1.0, r_peck)
+            r_feed_drop = max(0.0, (r_feed - feed_pct) / r_feed * 100.0)
+
+            r_motion = float(ref_dict.get("avg_motion", 0.0) or 0.0)
+            r_motion_drop = (
+                (r_motion - avg_motion) / max(r_motion, 0.5) * 100.0
+                if r_motion > 0.0 else 0.0
+            )
+
+            r_rest = float(
+                ref_dict.get(
+                    "rest_lying_pct",
+                    float(ref_bp.get("rest", 0.0) or 0.0) + float(ref_bp.get("recumbent", 0.0) or 0.0),
+                ) or 0.0
+            )
+            r_rest_rise = max(0.0, rest_lying_pct - r_rest)
+
+            r_iso = float(ref_dict.get("isolation_pct", 0.0) or 0.0)
+            r_iso_rise = max(0.0, isolation_pct - r_iso)
+            return r_act_drop, r_feed_drop, r_motion_drop, r_rest_rise, r_iso_rise
+
+        if baseline_trusted and (ind or last_d):
+            refs = [r for r in (ind, last_d) if r]
+            deltas = [_compare_ref(r) for r in refs]
+            activity_drop_pct = max(d[0] for d in deltas)
+            feeding_drop_pct = max(d[1] for d in deltas)
+            motion_drop_pct = max(d[2] for d in deltas)
+            rest_rise = max(d[3] for d in deltas)
+            iso_rise = max(d[4] for d in deltas)
+
+            act_score = min(100.0, activity_drop_pct)
+            feed_score = min(100.0, feeding_drop_pct)
+            motion_score = min(100.0, max(0.0, motion_drop_pct))
+            iso_score = min(100.0, iso_rise * 2.0)
+
+            if activity_drop_pct >= 25.0:
+                deviations.append(f"reduced activity vs baseline (-{activity_drop_pct:.0f}%)")
+                magnitudes.append(activity_drop_pct)
+            if feeding_drop_pct >= 40.0:
+                deviations.append(f"reduced feeding vs baseline (-{feeding_drop_pct:.0f}%)")
+                magnitudes.append(feeding_drop_pct)
+            if motion_drop_pct >= 30.0:
+                deviations.append(f"lower movement vs baseline (-{motion_drop_pct:.0f}%)")
+                magnitudes.append(motion_drop_pct)
+            if rest_rise >= 15.0:
+                deviations.append(f"increased resting/lying vs baseline (+{rest_rise:.0f}%)")
+                magnitudes.append(min(100.0, rest_rise * 2.0))
+            if iso_rise >= 20.0:
+                deviations.append(f"more isolation vs baseline (+{iso_rise:.0f}%)")
+                magnitudes.append(iso_rise)
+
+            if magnitudes:
+                avg_mag = sum(magnitudes) / len(magnitudes)
+                deviation_score = min(100.0, avg_mag * 0.85 + max(0, len(magnitudes) - 1) * 15.0)
             else:
-                if unhealthy_prob >= 0.65:
-                    raw_score = max(raw_score, 60.0 + (unhealthy_prob - 0.65) * 50.0)
-                elif unhealthy_prob >= 0.45:
-                    raw_score = max(raw_score, 40.0 + (unhealthy_prob - 0.45) * 40.0)
+                deviation_score = 0.0
         else:
-            # Active locomotion/foraging guarantees healthy normal score (< 20 = Normal/Healthy)
-            raw_score = min(raw_score, 18.0)
+            deviation_score = 0.0
+
+        # Time is supporting evidence only. It cannot create primary evidence.
+        time_support = min(10.0, max(0.0, (stationary_sec - 20.0) / 10.0))
+        # The visual score is only independent primary evidence for a NON-rest
+        # posture. A resting bird can look "flat" to the classifier;
+        # that alone must never be treated as illness.
+        visual_primary = (not is_rest_posture) and posture_score >= 55.0
+        primary_evidence = bool(magnitudes) or visual_primary
+        support_score = time_support if primary_evidence else 0.0
+
+        if baseline_trusted and (ind or last_d):
+            # Baseline deviations are the primary reference.
+            deviation_component = (
+                0.70 * deviation_score + 0.25 * posture_score + 0.05 * support_score
+            )
+            raw_score = deviation_component
+            if visual_primary:
+                visual_component = 0.85 * posture_score + 0.15 * support_score
+                raw_score = max(raw_score, visual_component)
+            # Live frames must never alert Needs Attention / Critical from a short
+            # time slice; cap live observations at Watch (<= 59). Authoritative
+            # anomaly classification runs on completed day comparisons against baseline.
+            raw_score = min(raw_score, 59.0)
+            anomaly_basis = (
+                "individual_baseline"
+                if magnitudes
+                else ("visual" if visual_primary else "baseline_consistent")
+            )
+        else:
+            # Baseline still being established: record behaviour for the
+            # baseline, but withhold long-term anomaly classification.
+            raw_score = (
+                (0.85 * posture_score + 0.15 * support_score) if visual_primary else 0.0
+            )
+            raw_score = min(raw_score, 59.0)
+            anomaly_basis = "establishing"
 
         total_score = int(round(min(100.0, max(0.0, raw_score))))
 
-        # Cold-Start Dampener: During first 25s of tracking, cap score at 25 ONLY for visually healthy birds.
-        # A bird that is visibly paralyzed or down must NEVER be clamped to "Healthy"!
-        if observed_sec < 25.0 and unhealthy_prob < 0.40:
+        # Cold-start dampener: only for newly seen birds in the first seconds
+        if observed_sec < 25.0 and posture_score < 40.0:
             total_score = min(total_score, 25)
 
         if total_score < 30:
-            tier = "Normal"
-            status = "Healthy"
+            tier, status = "Normal", "Healthy"
+            classification = "Healthy" if baseline_trusted else "Establishing"
         elif total_score < 60:
-            tier = "Monitor"
-            status = "Monitor"
+            tier, status = "Monitor", "Monitor"
+            classification = "Warning" if baseline_trusted else "Establishing"
         elif total_score < 80:
-            tier = "Suspicious"
-            status = "Needs Attention"
+            tier, status, classification = "Suspicious", "Needs Attention", "Warning"
         else:
-            tier = "High Concern"
-            status = "High Concern"
+            tier, status, classification = "High Concern", "High Concern", "Critical"
+
+        if deviations:
+            explanation = "Behavior differs from the chicken's individual baseline: " + "; ".join(deviations) + "."
+        elif not baseline_trusted:
+            explanation = (
+                "Individual baseline still being established; this observation is "
+                "recorded for the baseline and is not classified as a health anomaly."
+            )
+        elif is_rest_posture:
+            explanation = (
+                "Resting/lying posture is consistent with this chicken's normal "
+                "behavioral range and established baseline."
+            )
+        elif visual_primary:
+            explanation = f"Visual posture/plumage indicator ({posture_score:.0f}%)."
+        else:
+            explanation = "Behavior is consistent with the chicken's established individual baseline."
+        if support_score > 0.0 and deviations:
+            explanation += f" Stationary duration ({stationary_sec:.0f}s) is supporting context only."
 
         return {
             "anomaly_score": total_score,
             "anomaly_tier": tier,
             "status": status,
+            "classification": classification,
+            "anomaly_basis": anomaly_basis,
+            "baseline_trusted": bool(baseline_trusted),
+            "deviations": deviations,
+            "explanation": explanation,
             "sub_scores": {
                 "activity": round(act_score, 1),
                 "feeding": round(feed_score, 1),
                 "movement": round(motion_score, 1),
                 "isolation": round(iso_score, 1),
-                "posture": round(posture_score, 1)
+                "posture": round(posture_score, 1),
             }
         }
 
@@ -2043,6 +2589,18 @@ class GeminiVerdictEngine:
                     climate_note = "COLD STRESS (Low ambient temperature < 18°C, high risk of huddled immobility)"
 
             flags_summary = ", ".join(abnormal_flags) if abnormal_flags else "Flagged behavioral anomaly"
+            baseline_trusted = bool(anomaly_info.get("baseline_trusted", False))
+            baseline_state = (
+                "ESTABLISHED individual multi-day baseline"
+                if baseline_trusted
+                else "STILL COLLECTING - no reliable long-term profile yet"
+            )
+            baseline_deviations = anomaly_info.get("deviations") or []
+            deviation_summary = (
+                "; ".join(baseline_deviations)
+                if baseline_deviations
+                else "No reliable deviation from this chicken's own baseline"
+            )
 
             # Default local heuristic fallback. This is explicitly NOT a Gemini
             # verdict; the app must be able to tell them apart.
@@ -2068,12 +2626,14 @@ class GeminiVerdictEngine:
                         f"[POULTRYSENSE MULTIMODAL TELEMETRY LOG]\n"
                         f"- Target Chicken ID: #{track_id}\n"
                         f"- Flagged Anomaly Triggers: {flags_summary}\n"
+                        f"- Individual Baseline: {baseline_state}\n"
+                        f"- Baseline Deviations: {deviation_summary}\n"
                         f"- Posture State: {POSTURE_LABELS.get(behavior_label, behavior_label)} "
                         f"(held {stationary_sec:.1f}s)\n"
-                        f"- Stationary Duration: {stationary_sec:.1f}s (Daytime Threshold: {DAYTIME_RECUMBENT_THRESHOLD_SEC:.1f}s)\n"
-                        f"- Continuous Inactivity: {stats.get('continuous_inactivity_sec', stationary_sec):.1f}s\n"
+                        f"- Stationary Duration (supporting context only): {stationary_sec:.1f}s\n"
+                        f"- Continuous Inactivity (supporting context only): {stats.get('continuous_inactivity_sec', stationary_sec):.1f}s\n"
                         f"- Total Observed Time: {stats.get('observed_sec', 0.0):.1f}s\n"
-                        f"- Average Optical Motion: {stats.get('avg_motion', 0.0):.2f} px/frame (Normal >= 2.0 | Lethargic < 0.8)\n"
+                        f"- Average Optical Motion: {stats.get('avg_motion', 0.0):.2f} px/frame\n"
                         f"- Behavior Time Distribution: Resting {stats.get('rest_pct', 0.0)}% | Walking {stats.get('walk_pct', 0.0)}% | Feeding {stats.get('feed_pct', 0.0)}%\n"
                         f"- Spatial Proximity: {'Isolated from flock' if is_isolated else 'Within flock cluster'} ({stats.get('isolation_pct', 0.0):.1f}% time isolated)\n\n"
                         f"[COOP ENVIRONMENTAL SENSOR VECTORS]\n"
@@ -2083,6 +2643,8 @@ class GeminiVerdictEngine:
                         f"[ANALYSIS TASK]\n"
                         f"Evaluate the attached cropped snapshot ('flagged_chicken.jpg') alongside these sensor and behavioral telemetry vectors.\n"
                         f"Determine whether this flagged anomaly represents healthy physiological resting/sleep or pathological lethargy, heat/cold stress, or injury.\n"
+                        f"Do NOT classify a chicken as abnormal only because it rested, stood, or did not move for a number of seconds or minutes. Different chickens have different normal activity. A stationary duration is supporting context, not primary evidence.\n"
+                        f"Weigh the magnitude, consistency, frequency and combination of deviations from THIS chicken's own established baseline, plus the visual posture evidence.\n"
                         f"You MUST output valid JSON strictly conforming to the schema with fields 'severity', 'reason', and 'farmer_action'."
                     )
 
@@ -2312,14 +2874,20 @@ def classification_worker(beh_model, hlth_model, beh_imgsz=None, hlth_imgsz=None
 
         if run_behavior and beh_model is not None:
             try:
-                b_res = beh_model.predict(source=crop, imgsz=beh_imgsz, device="cpu", verbose=False)[0]
+                beh_kwargs = {"source": crop, "imgsz": beh_imgsz, "verbose": False}
+                if not str(getattr(beh_model, "model_name", "") or "").lower().endswith(".onnx"):
+                    beh_kwargs["device"] = "cpu"
+                b_res = beh_model.predict(**beh_kwargs)[0]
                 b_label = BEHAVIOR_NAMES.get(int(b_res.probs.top1), "stand")
             except Exception as ex_beh:
                 print(f"[CLASSIFY] Behavior inference failed: {ex_beh}")
 
         if run_health and hlth_model is not None:
             try:
-                h_res = hlth_model.predict(source=crop, imgsz=hlth_imgsz, device="cpu", verbose=False)[0]
+                hlth_kwargs = {"source": crop, "imgsz": hlth_imgsz, "verbose": False}
+                if not str(getattr(hlth_model, "model_name", "") or "").lower().endswith(".onnx"):
+                    hlth_kwargs["device"] = "cpu"
+                h_res = hlth_model.predict(**hlth_kwargs)[0]
                 # In PoultrySense_HealthClassifier: index 0 is Healthy, index 1 is Unhealthy
                 if h_res.probs is not None and len(h_res.probs.data) >= 2:
                     unhealthy_prob = float(h_res.probs.data[1])
@@ -3033,6 +3601,9 @@ def get_execution_device():
     return get_inference_backend()[1]
 
 
+_DML_EXEC_LOCK = threading.RLock()
+
+
 def enable_directml_providers():
     """Teach Ultralytics' ONNX backend to run on the DirectML execution provider.
 
@@ -3053,31 +3624,54 @@ def enable_directml_providers():
         return True
 
     original_load_model = ONNXBackend.load_model
+    original_forward = ONNXBackend.forward
 
     def load_model_with_dml(self, weight):
         original_load_model(self, weight)
+        self._uses_directml = False
+        cpu_session = getattr(self, "session", None)
         try:
-            # Disable graph optimization/fusion: DirectML's fused nodes (DmlFusedNode)
-            # fail with 0x80004005 on RX 580 (GCN). Running ops unfused is slower
-            # per-op but stable and avoids the cascading retries that spiked inference.
+            opt_mode = os.environ.get("POULTRYSENSE_DML_OPT", "all").strip().lower()
+            opt_map = {
+                "all": ort.GraphOptimizationLevel.ORT_ENABLE_ALL,
+                "extended": ort.GraphOptimizationLevel.ORT_ENABLE_EXTENDED,
+                "basic": ort.GraphOptimizationLevel.ORT_ENABLE_BASIC,
+                "disable": ort.GraphOptimizationLevel.ORT_DISABLE_ALL,
+            }
             sess_opts = ort.SessionOptions()
-            sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+            sess_opts.graph_optimization_level = opt_map.get(
+                opt_mode, ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            )
             sess_opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
             sess_opts.intra_op_num_threads = 2
             sess_opts.inter_op_num_threads = 1
+            # Required by ONNX Runtime DirectML execution provider
             sess_opts.enable_mem_pattern = False
-            sess_opts.enable_cpu_mem_arena = False
-            self.session = ort.InferenceSession(
-                str(weight),
-                sess_options=sess_opts,
-                providers=["DmlExecutionProvider", "CPUExecutionProvider"],
-            )
+            sess_opts.enable_cpu_mem_arena = True
+            with _DML_EXEC_LOCK:
+                self.session = None
+                self.session = ort.InferenceSession(
+                    str(weight),
+                    sess_options=sess_opts,
+                    providers=["DmlExecutionProvider", "CPUExecutionProvider"],
+                )
             self.output_names = [x.name for x in self.session.get_outputs()]
-            print(f"[AI ENGINE] DirectML provider active for ONNX inference ({os.path.basename(str(weight))}).")
+            self._uses_directml = "DmlExecutionProvider" in self.session.get_providers()
+            print(f"[AI ENGINE] DirectML provider active for ONNX inference ({os.path.basename(str(weight))}, opt={opt_mode}).")
         except Exception as e:
+            if getattr(self, "session", None) is None and cpu_session is not None:
+                self.session = cpu_session
+            self._uses_directml = False
             print(f"[AI ENGINE] DirectML session failed ({e}); using CPU.")
 
+    def forward_with_dml_lock(self, *args, **kwargs):
+        if getattr(self, "_uses_directml", False):
+            with _DML_EXEC_LOCK:
+                return original_forward(self, *args, **kwargs)
+        return original_forward(self, *args, **kwargs)
+
     ONNXBackend.load_model = load_model_with_dml
+    ONNXBackend.forward = forward_with_dml_lock
     ONNXBackend._poultrysense_dml = True
     return True
 
@@ -3626,7 +4220,7 @@ def box_is_human(box, person_boxes, face_boxes,
     return False
 
 
-def veto_worker(frame_source, stop_event, person_model=None, face_detector=None):
+def veto_worker(frame_source, stop_event, person_model=None, face_detector=None, person_device=None):
     """Detect people and faces off the detection thread.
 
     Runs at VETO_HZ against a downscaled copy so a CPU person/face model never
@@ -3658,9 +4252,16 @@ def veto_worker(frame_source, stop_event, person_model=None, face_detector=None)
 
         if person_model is not None:
             try:
-                p_res = person_model.predict(
-                    source=small, classes=[0], conf=0.30, imgsz=384, verbose=False
-                )[0]
+                predict_kwargs = {
+                    "source": small,
+                    "classes": [0],
+                    "conf": 0.30,
+                    "imgsz": 384,
+                    "verbose": False,
+                }
+                if person_device is not None:
+                    predict_kwargs["device"] = person_device
+                p_res = person_model.predict(**predict_kwargs)[0]
                 if p_res.boxes is not None and len(p_res.boxes) > 0:
                     raw = p_res.boxes.xyxy.cpu().numpy()
                     person_boxes = (raw / max(scale, 1e-6)).tolist()
@@ -3724,7 +4325,12 @@ def purge_display_id_data(disp_id):
     display_coasting_boxes.pop(disp_id, None)
     track_appearance_profiles.pop(disp_id, None)
     track_behavior_smoothers.pop(disp_id, None)
-    display_locked_color.pop(disp_id, None)
+    # Slots #1..#9 each belong to exactly one back-paint colour, so the colour
+    # lock is a property of the slot, not of the current tracker. Keep it so a
+    # chicken that turns away and is re-acquired keeps its ID/colour. The
+    # unpainted fallback (#10) is not colour-bound and is still cleared.
+    if not (1 <= int(disp_id) < 10):  # #1..#9 are fixed back-paint colour slots
+        display_locked_color.pop(disp_id, None)
     if monitoring_service is not None:
         try:
             # A recycled display slot must not inherit the previous bird's
@@ -3784,6 +4390,7 @@ def reset_all_tracking_state():
     track_locked_color.clear()
     display_locked_color.clear()
     track_last_color_sample.clear()
+    track_uncertain_display_ids.clear()
     behavior_history.records.clear()
     behavior_history.baselines.clear()
     gemini_escalator.verdicts.clear()
@@ -3906,7 +4513,7 @@ class TemporalBehaviorFilter:
     """Maintains a rolling window of behavioral classifications with biological hysteresis,
     eliminating rapid HUD flickering, distinguishing standing/looking-around from pecking
     (requires head dip pattern to ground), verifying true leg-driven walking vs standing,
-    and identifying calm resting / closed-eye sleep."""
+    and identifying calm lying / resting (never emitting 'recumbent')."""
     def __init__(self, window_sec=2.0):
         self.window_sec = window_sec
         self.history = deque()  # (timestamp, instant_beh)
@@ -3914,11 +4521,25 @@ class TemporalBehaviorFilter:
         self.last_state_change = 0.0
         self.head_y_history = deque()  # (timestamp, top_y, box_h)
         self.centroid_history = deque()  # (timestamp, cx, cy)
+        self.max_box_h = 0.0
 
     def update(self, raw_beh, speed, aspect_ratio, stationary_sec, curr_time, motion=0.0,
                top_y=None, cy=None, cx=None, box_h=None):
         if self.last_state_change == 0.0:
             self.last_state_change = curr_time
+
+        raw_norm = str(raw_beh or "stand").strip().lower()
+        raw_is_rest = raw_norm in ("rest", "resting", "sleep", "sleeping", "sit", "sitting", "recumbent")
+
+        if box_h is not None and box_h > 15:
+            bh = float(box_h)
+            if bh > self.max_box_h:
+                self.max_box_h = bh
+            else:
+                self.max_box_h = max(bh, self.max_box_h * 0.998)
+        height_crouched = bool(
+            box_h is not None and self.max_box_h > 30.0 and float(box_h) <= (0.82 * self.max_box_h)
+        )
 
         # 1. Track spatial displacement for true leg-driven walking
         if cx is not None and cy is not None:
@@ -3941,43 +4562,43 @@ class TemporalBehaviorFilter:
             while self.head_y_history and curr_time - self.head_y_history[0][0] > 2.0:
                 self.head_y_history.popleft()
 
-            # Analyze head dip pattern: True peck requires downward head stroke towards the ground
-            # (top_y dips downwards by at least 8% of box_h and returns, 1-2+ times)
             if len(self.head_y_history) >= 4:
                 y_vals = [y for _, y, _ in self.head_y_history]
-                baseline_y = min(y_vals)  # highest head level
-                max_dip_y = max(y_vals)   # lowest head level
+                baseline_y = min(y_vals)
+                max_dip_y = max(y_vals)
                 dip_amplitude = max_dip_y - baseline_y
                 if dip_amplitude >= (0.08 * box_h):
                     peck_dip_detected = True
 
         # 3. Biological override rules:
         # A. True Walking: Legs moving across space. Requires centroid displacement
-        is_true_walking = (displacement >= 10.0 and speed >= 6.0) or speed >= 16.0 or (raw_beh == "walk" and displacement >= 8.0 and speed >= 5.0)
-        # B. Planted Legs: Centroid barely displacing (disp < 6px and speed < 4.5px/s)
-        is_planted_standing = (displacement < 6.0 and speed < 4.5 and motion < 2.0)
+        is_true_walking = (displacement >= 10.0 and speed >= 6.0) or speed >= 16.0 or (raw_norm == "walk" and displacement >= 8.0 and speed >= 5.0)
+        # B. Planted Legs: Centroid barely displacing (tolerates minor detector box jitter)
+        is_planted_standing = (displacement < 6.5 and speed < 5.5 and motion < 2.2)
 
         if is_true_walking and not is_planted_standing:
             instant_beh = "walk"
-        # C. Recumbency Gate: Flat posture (aspect >= 1.30) AND prolonged immobility (>= 25s)
-        elif aspect_ratio >= 1.30 and stationary_sec >= 25.0 and speed < 5.0 and motion < 1.0:
-            instant_beh = "recumbent"
-        # D. Normal Resting: ONLY when the chicken has physically sat down on the litter (low, flat body profile)
-        # Sternal recumbency / brooding posture requires horizontal aspect ratio (aspect >= 1.20)
-        # A chicken standing upright on its legs (aspect < 1.10) is ALWAYS STANDING, NEVER RESTING!
-        elif aspect_ratio >= 1.20 and stationary_sec >= 8.0 and speed < 4.0 and motion < 1.0 and not is_true_walking:
+        # C. Lying down / Resting:
+        #   - classifier explicitly reports rest/sleep/recumbent and bird is not walking
+        #   - low/wide lying profile (aspect >= 1.30 after >= 1.0s, or >= 1.12 / crouched height after >= 2.0s)
+        #   - sustained calm stationary bird in any camera angle (front/top-down aspect < 1.12 after >= 4.0s)
+        elif raw_is_rest and displacement < 8.0 and speed < 7.0:
             instant_beh = "rest"
-        # E. Feeding / Pecking: Valid ONLY when ground peck dip is detected (head moving down towards ground 1-2 times)
-        # A chicken standing tall looking around at surroundings is STANDING, NOT pecking!
-        elif raw_beh == "peck" and peck_dip_detected and speed < 12.0 and aspect_ratio >= 0.75:
+        elif aspect_ratio >= 1.30 and stationary_sec >= 1.0 and displacement < 7.5 and speed < 6.0 and motion < 1.8 and not peck_dip_detected:
+            instant_beh = "rest"
+        elif (aspect_ratio >= 1.12 or height_crouched) and stationary_sec >= 2.0 and displacement < 7.5 and speed < 6.0 and motion < 1.8 and not peck_dip_detected:
+            instant_beh = "rest"
+        elif stationary_sec >= 4.0 and displacement < 6.5 and speed < 5.5 and motion < 1.8 and not is_true_walking and not peck_dip_detected:
+            instant_beh = "rest"
+        # D. Feeding / Pecking: Valid when ground peck dip is detected
+        elif raw_norm == "peck" and peck_dip_detected and speed < 12.0 and aspect_ratio >= 0.70:
             instant_beh = "peck"
-        # F. Default upright posture: Chicken is standing on legs looking at surroundings
+        # E. Default upright posture: Chicken is standing alert on its feet
         else:
             instant_beh = "stand"
 
         self.history.append((curr_time, instant_beh))
 
-        # Prune older than window_sec (default 2.0s)
         while self.history and curr_time - self.history[0][0] > self.window_sec:
             self.history.popleft()
 
@@ -3988,46 +4609,34 @@ class TemporalBehaviorFilter:
         counts = Counter([b for _, b in self.history])
 
         # 4. Hysteresis State Transition Logic:
-        # Fast enter WALK on sprint / active translation
         if instant_beh == "walk" and (displacement >= 12.0 or speed >= 18.0):
             self.current_state = "walk"
             self.last_state_change = curr_time
             return self.current_state
 
-        # Exit WALK when chicken slows down / stops moving
         if self.current_state == "walk":
             if is_planted_standing or speed < 6.0 or (counts["walk"] / total < 0.40 and speed < 10.0):
                 if counts["peck"] / total >= 0.50 and peck_dip_detected:
                     self.current_state = "peck"
-                elif counts["rest"] / total >= 0.50:
+                elif counts["rest"] / total >= 0.45:
                     self.current_state = "rest"
                 else:
                     self.current_state = "stand"
                 self.last_state_change = curr_time
             return self.current_state
 
-        # Enter PECK: requires persistent pecking over at least 50% of recent window AND peck dip pattern
         if counts["peck"] / total >= 0.50 and speed < 12.0 and peck_dip_detected:
             if self.current_state != "peck":
                 self.current_state = "peck"
                 self.last_state_change = curr_time
             return self.current_state
 
-        # Enter REST: sitting down or calm resting
-        if counts["rest"] / total >= 0.50 and speed < 5.0 and not is_true_walking:
+        if counts["rest"] / total >= 0.45 and speed < 6.0 and not is_true_walking:
             if self.current_state != "rest":
                 self.current_state = "rest"
                 self.last_state_change = curr_time
             return self.current_state
 
-        # Enter RECUMBENT: requires persistent flat posture and long duration
-        if counts["recumbent"] / total >= 0.70 and stationary_sec >= 25.0:
-            if self.current_state != "recumbent":
-                self.current_state = "recumbent"
-                self.last_state_change = curr_time
-            return self.current_state
-
-        # Default stable state: STAND (looking at surroundings / alert)
         if self.current_state != "stand" and (curr_time - self.last_state_change >= 0.6):
             if counts["stand"] / total >= 0.40 or (counts.get(self.current_state, 0) / total < 0.40):
                 self.current_state = "stand"
@@ -4036,8 +4645,8 @@ class TemporalBehaviorFilter:
         return self.current_state
 
 
-def make_display_item(display_id, box, conf, raw_id, cx, cy, crop=None, is_coasting=False, color_match=None):
-    """Build one display item with its own crop and optional color-paint match."""
+def make_display_item(display_id, box, conf, raw_id, cx, cy, crop=None, is_coasting=False, color_match=None, identity_meta=None):
+    """Build one display item with its own crop and optional identity metadata."""
     return {
         "display_id": display_id,
         "box": box,
@@ -4048,6 +4657,7 @@ def make_display_item(display_id, box, conf, raw_id, cx, cy, crop=None, is_coast
         "crop": crop,
         "is_coasting": is_coasting,
         "color_match": color_match,
+        "identity_meta": identity_meta,
     }
 
 
@@ -4067,13 +4677,22 @@ def _crop_from_box(frame, box, min_side=24):
 
 
 def detect_track_color_vote(raw_id, crop, curr_time=None):
-    """Vote on a track's back-paint color and lock once consistent across frames."""
+    """Vote on a track's back-paint color and lock once consistent across frames.
+
+    The lock is per raw tracker ID, so a tracker handoff would otherwise forget
+    the colour for a couple of frames and briefly show a fallback Chicken ID.
+    A high-confidence first reading locks immediately; an existing lock is kept
+    when the detector cannot read the moving/blurred back.
+    """
     curr_time = time.time() if curr_time is None else float(curr_time)
     locked = track_locked_color.get(raw_id)
     if crop is None:
         return locked
 
-    if locked is not None and (curr_time - track_last_color_sample.get(raw_id, 0.0)) < 0.5:
+    # Once locked, re-check only occasionally: the paint is physically fixed to
+    # the bird, so a blurry frame must not make its ID flicker.
+    sample_interval = 0.5 if locked is not None else 0.15
+    if (curr_time - track_last_color_sample.get(raw_id, 0.0)) < sample_interval:
         return locked
     track_last_color_sample[raw_id] = curr_time
 
@@ -4085,6 +4704,24 @@ def detect_track_color_vote(raw_id, crop, curr_time=None):
     color_key = detected["color"]
     slot_id = int(detected["slot_id"])
     conf = float(detected.get("confidence", 0.0))
+
+    # A single detection at or above the detector's minimum confidence locks
+    # the colour immediately. The paint is physically fixed to the bird, so the
+    # first reliable reading should assign the Chicken ID/colour right away
+    # instead of waiting through multiple votes while the chicken shows
+    # "Confirming ID..." on screen.
+    if locked is None and conf >= 0.35:
+        lock_entry = {
+            "color": color_key,
+            "display_name": detected.get("display_name", color_key.title()),
+            "slot_id": slot_id,
+            "confidence": round(conf, 4),
+            "votes": 1,
+        }
+        track_locked_color[raw_id] = lock_entry
+        track_color_votes[raw_id].append((color_key, slot_id, conf))
+        return lock_entry
+
     votes = track_color_votes[raw_id]
     votes.append((color_key, slot_id, conf))
 
@@ -4094,8 +4731,9 @@ def detect_track_color_vote(raw_id, crop, curr_time=None):
     top_confs = [cf for c, _, cf in votes if c == top_color]
     avg_conf = float(sum(top_confs) / max(1, len(top_confs)))
 
-    min_votes = 2 if avg_conf >= 0.72 else 3
-    if top_count >= min_votes and (top_count / max(1, total_votes)) >= 0.60:
+    # Only two agreeing votes are needed, and they only need 50% agreement.
+    min_votes = 2
+    if top_count >= min_votes and (top_count / max(1, total_votes)) >= 0.50:
         lock_entry = {
             "color": top_color,
             "display_name": detected.get("display_name", top_color.title()),
@@ -4106,6 +4744,40 @@ def detect_track_color_vote(raw_id, crop, curr_time=None):
         track_locked_color[raw_id] = lock_entry
         return lock_entry
     return locked
+
+
+def inherit_track_color_state(old_raw_id, new_raw_id):
+    """Carry a locked back-paint colour across a tracker ID handoff.
+
+    YOLO/BoT-SORT raw IDs are ephemeral. The paint mark is not, so a handoff
+    must not restart colour voting and show a different ID for a few frames.
+    """
+    if old_raw_id is None or new_raw_id is None:
+        return
+    lock = track_locked_color.get(old_raw_id)
+    if lock is not None and new_raw_id not in track_locked_color:
+        track_locked_color[new_raw_id] = dict(lock)
+    old_votes = track_color_votes.get(old_raw_id)
+    if old_votes and not track_color_votes.get(new_raw_id):
+        track_color_votes[new_raw_id].extend(list(old_votes)[-4:])
+
+
+def seed_track_color_from_display(raw_id, display_id):
+    """Reuse a display slot's remembered paint colour for a new raw track."""
+    lock = display_locked_color.get(display_id)
+    if not isinstance(lock, dict) or not lock.get("color"):
+        return None
+    if raw_id not in track_locked_color:
+        track_locked_color[raw_id] = dict(lock)
+    if not track_color_votes.get(raw_id):
+        track_color_votes[raw_id].append(
+            (
+                lock.get("color"),
+                int(lock.get("slot_id") or display_id),
+                float(lock.get("confidence", 0.0) or 0.0),
+            )
+        )
+    return dict(lock)
 
 
 # Hard-wired identity for the two painted chickens: red is always #1, blue #2.
@@ -4213,9 +4885,23 @@ def assign_display_id(raw_id, cx=None, cy=None, box=None, crop=None, color_match
 
     app_info = extract_chicken_appearance(crop, box) if (crop is not None and box is not None) else None
 
+    # Use any existing colour lock for this raw track first. The paint is
+    # physically fixed to the bird, so a previous lock survives sampling gaps
+    # and tracker handoffs — no need to re-detect or re-vote every frame.
+    if color_match is None:
+        existing_lock = track_locked_color.get(raw_id)
+        if isinstance(existing_lock, dict) and existing_lock.get("color"):
+            color_match = dict(existing_lock)
+
     # Allow direct crop color voting when assign_display_id is called directly (e.g. unit tests)
     if color_match is None and crop is not None:
         color_match = detect_track_color_vote(raw_id, crop, curr_time)
+
+    # A raw tracker ID that is already bound to a display keeps that slot's
+    # colour identity even if this frame's paint reading is inconclusive.
+    prev_disp_for_color = track_display_ids.get(raw_id)
+    if color_match is None and prev_disp_for_color is not None:
+        color_match = seed_track_color_from_display(raw_id, prev_disp_for_color)
 
     # 0. Color-First Deterministic Assignment (solves cross-session & crossing ReID)
     if isinstance(color_match, dict):
@@ -4356,6 +5042,8 @@ def assign_display_id(raw_id, cx=None, cy=None, box=None, crop=None, color_match
         # Seamless ID handoff
         if matched_from_active_raw is not None:
             old_raw = matched_from_active_raw
+            # Keep the back-paint colour lock across the tracker ID change.
+            inherit_track_color_state(old_raw, raw_id)
             track_display_ids.pop(old_raw, None)
             track_missed_counts.pop(old_raw, None)
             track_last_positions.pop(old_raw, None)
@@ -4366,6 +5054,10 @@ def assign_display_id(raw_id, cx=None, cy=None, box=None, crop=None, color_match
 
         # Instantly remove stale box from coasting so no stuck ghost box is emitted
         display_coasting_boxes.pop(best_match_id, None)
+
+        # Reuse the slot's remembered paint colour so the badge/ID cannot flip
+        # while the new tracker waits for its first clean paint reading.
+        seed_track_color_from_display(raw_id, best_match_id)
 
         track_display_ids[raw_id] = best_match_id
         track_missed_counts[raw_id] = 0
@@ -4398,6 +5090,7 @@ def assign_display_id(raw_id, cx=None, cy=None, box=None, crop=None, color_match
         if cand not in active_display_ids:
             purge_display_id_data(cand)
             display_coasting_boxes.pop(cand, None)
+            seed_track_color_from_display(raw_id, cand)
             track_display_ids[raw_id] = cand
             track_missed_counts[raw_id] = 0
             if cx is not None and cy is not None:
@@ -4429,6 +5122,7 @@ def assign_display_id(raw_id, cx=None, cy=None, box=None, crop=None, color_match
         display_coasting_boxes.pop(recycled_disp_id, None)
 
         purge_display_id_data(recycled_disp_id)
+        seed_track_color_from_display(raw_id, recycled_disp_id)
 
         track_display_ids[raw_id] = recycled_disp_id
         track_missed_counts[raw_id] = 0
@@ -4502,24 +5196,40 @@ ID_COLORS = [
 ]
 
 
+def _hex_to_bgr(hex_str, fallback=(0, 230, 118)):
+    if not isinstance(hex_str, str):
+        return fallback
+    cleaned = hex_str.strip().lstrip("#")
+    if len(cleaned) != 6:
+        return fallback
+    try:
+        r = int(cleaned[0:2], 16)
+        g = int(cleaned[2:4], 16)
+        b = int(cleaned[4:6], 16)
+        return (b, g, r)
+    except ValueError:
+        return fallback
+
+
 def get_id_color(track_id):
     return ID_COLORS[(track_id - 1) % len(ID_COLORS)]
 
 
 def build_badge_reason(elapsed_obs, behavior_label, stationary_sec, is_isolated,
-                       unhealthy_prob, anomaly_score, anomaly_tier="Normal"):
+                       unhealthy_prob, anomaly_score, anomaly_tier="Normal", deviations=None):
     """Short, factual reason for the on-video badge.
 
     The box colour already encodes the anomaly tier, so the badge text does not
-    repeat the tier name. It says what is actually being observed instead, e.g.
-    "still 91s", "isolated" or "walk". One vocabulary, every surface.
+    repeat the tier name. It says what is actually being observed and, when a
+    baseline deviation exists, which behavioral evidence supports it. Stationary
+    duration is never used as the reason on its own.
     """
     if elapsed_obs < OBSERVATION_WINDOW:
         return ""
+    if deviations:
+        return str(deviations[0])
     if is_isolated and anomaly_score >= 30:
         return "isolated"
-    if stationary_sec >= 15.0:
-        return f"still {int(stationary_sec)}s"
     # Never label a bird 'unwell' when the overall anomaly tier is Normal / Healthy
     if anomaly_tier != "Normal" and unhealthy_prob >= 0.50:
         return "unwell"
@@ -4590,11 +5300,21 @@ def _encode_frame_for_query(target_bytes):
 
 @flask_app.route('/api/zones', methods=['GET', 'POST', 'DELETE'])
 def api_zones():
-    from pipeline.zones import clear_zones, load_zones, set_zone
+    from pipeline.zones import clear_zones, get_zones_state, set_zone
     if request.method == 'GET':
-        return jsonify({"zones": load_zones()})
+        return jsonify(get_zones_state())
     if request.method == 'DELETE':
-        return jsonify({"zones": clear_zones()})
+        cleared_at = None
+        data = request.get_json(silent=True) or {}
+        if 'cleared_at' in data:
+            try:
+                cleared_at = int(data['cleared_at'])
+            except (TypeError, ValueError):
+                cleared_at = None
+        clear_zones(cleared_at=cleared_at)
+        state = get_zones_state()
+        threading.Thread(target=sync_zones_to_firebase, args=(state,), daemon=True).start()
+        return jsonify(state)
     data = request.get_json(silent=True) or {}
     zone_name = str(data.get('zone', '')).strip().lower()
     if zone_name not in {'feeder', 'waterer'}:
@@ -4605,24 +5325,46 @@ def api_zones():
         radius = float(data.get('radius', 0.10))
     except (KeyError, TypeError, ValueError):
         return jsonify({"error": "x and y floats required"}), 400
-    zones = set_zone(zone_name, x, y, radius=radius)
-    return jsonify({"zones": zones})
+    updated_at = None
+    if 'updated_at' in data:
+        try:
+            updated_at = int(data['updated_at'])
+        except (TypeError, ValueError):
+            updated_at = None
+    set_zone(zone_name, x, y, radius=radius, updated_at=updated_at)
+    state = get_zones_state()
+    threading.Thread(target=sync_zones_to_firebase, args=(state,), daemon=True).start()
+    return jsonify(state)
 
 
 @flask_app.route('/video_feed')
 def video_feed():
     mode = request.args.get('mode', 'annotated').lower()
     def generate():
+        last_sent = None
         while True:
-            with frame_lock:
-                frame_bytes = latest_raw_jpeg_bytes if mode == 'raw' else latest_jpeg_bytes
-                if frame_bytes is None:
-                    frame_bytes = latest_jpeg_bytes or latest_raw_jpeg_bytes
-                if frame_bytes is None:
-                    time.sleep(0.01)
-                    continue
-            yield (b'--frame\r\nContent-Type: image/jpeg\r\n\r\n' + frame_bytes + b'\r\n')
-            time.sleep(0.02)
+            with frame_cond:
+                deadline = time.monotonic() + 0.5
+                while True:
+                    frame_bytes = latest_raw_jpeg_bytes if mode == 'raw' else latest_jpeg_bytes
+                    if frame_bytes is None:
+                        frame_bytes = latest_jpeg_bytes or latest_raw_jpeg_bytes
+                    if frame_bytes is not None and frame_bytes is not last_sent:
+                        break
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        break
+                    frame_cond.wait(rem)
+            if frame_bytes is None or frame_bytes is last_sent:
+                continue
+            last_sent = frame_bytes
+            yield (
+                b'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: '
+                + str(len(frame_bytes)).encode('ascii')
+                + b'\r\n\r\n'
+                + frame_bytes
+                + b'\r\n'
+            )
     return Response(generate(), mimetype='multipart/x-mixed-replace; boundary=frame')
 
 
@@ -4640,16 +5382,30 @@ def raw_video_feed():
         target_q = max(20, min(95, int(q_param))) if q_param else 45
     except ValueError:
         target_q = 45
-    sleep_sec = 0.045 if has_eco else 0.02
+    min_eco_interval = 0.045 if has_eco else 0.0
 
     def generate():
         last_sent = None
+        last_eco_send = 0.0
         while True:
-            with frame_lock:
-                frame_bytes = latest_raw_jpeg_bytes or latest_jpeg_bytes
+            with frame_cond:
+                deadline = time.monotonic() + 0.5
+                while True:
+                    frame_bytes = latest_raw_jpeg_bytes or latest_jpeg_bytes
+                    if frame_bytes is not None and frame_bytes is not last_sent:
+                        break
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        break
+                    frame_cond.wait(rem)
             if frame_bytes is None or frame_bytes is last_sent:
-                time.sleep(0.01)
                 continue
+            if has_eco:
+                now_m = time.monotonic()
+                wait_eco = min_eco_interval - (now_m - last_eco_send)
+                if wait_eco > 0:
+                    time.sleep(wait_eco)
+                last_eco_send = time.monotonic()
             last_sent = frame_bytes
             if has_eco and (target_w is not None or q_param):
                 arr = np.frombuffer(frame_bytes, dtype=np.uint8)
@@ -4661,8 +5417,13 @@ def raw_video_feed():
                     ok, enc = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, target_q])
                     if ok:
                         frame_bytes = enc.tobytes()
-            yield (b'--frame\r\nContent-Type: image/jpeg\r\n\r\n' + frame_bytes + b'\r\n')
-            time.sleep(sleep_sec)
+            yield (
+                b'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: '
+                + str(len(frame_bytes)).encode('ascii')
+                + b'\r\n\r\n'
+                + frame_bytes
+                + b'\r\n'
+            )
     return Response(generate(), mimetype='multipart/x-mixed-replace; boundary=frame')
 
 
@@ -4817,6 +5578,79 @@ def monitoring_identities_route():
     if monitoring_service is None:
         return jsonify({"status": "disabled", "error": "persistent monitoring is disabled"}), 503
     return jsonify({"status": "success", "identities": monitoring_service.get_identities()})
+
+
+@flask_app.route('/monitoring/profiles')
+def monitoring_profiles_route():
+    if monitoring_service is None:
+        return jsonify({"status": "disabled", "error": "persistent monitoring is disabled"}), 503
+    return jsonify({
+        "status": "success",
+        "identities": monitoring_service.get_identities(),
+        "baselines": monitoring_service.get_baselines(),
+        "daily_records": monitoring_service.get_daily_records(),
+        "combined_summaries": monitoring_service.get_combined_summaries(),
+    })
+
+
+@flask_app.route('/monitoring/combined')
+def monitoring_combined_route():
+    """Cumulative Day 1, Days 1-2, ... behavioral evidence reports."""
+    if monitoring_service is None:
+        return jsonify({"status": "disabled", "error": "persistent monitoring is disabled"}), 503
+    return jsonify({
+        "status": "success",
+        "combined_summaries": monitoring_service.get_combined_summaries(),
+    })
+
+
+@flask_app.route('/monitoring/identities/verify', methods=['POST'])
+def monitoring_verify_identity_route():
+    """Confirm an uncertain chicken detection as an existing Chicken #N or a new chicken."""
+    if monitoring_service is None:
+        return jsonify({"status": "disabled", "error": "persistent monitoring is disabled"}), 503
+    try:
+        data = request.get_json(force=True, silent=True) or {}
+        raw_id = data.get("raw_id")
+        track_id = data.get("track_id")
+        target_identity_id = str(data.get("target_identity_id") or "").strip() or None
+        confirm_new = bool(data.get("confirm_new", False))
+
+        eff_raw_id = int(raw_id) if raw_id is not None else None
+        crop = None
+        box = None
+        with frame_lock:
+            snap_frame = latest_frame.copy() if latest_frame is not None else None
+            det_match = next(
+                (
+                    d for d in (latest_status.get("detections") or [])
+                    if (track_id is not None and int(d.get("track_id") or 0) == int(track_id))
+                    or (eff_raw_id is not None and int(d.get("raw_id") or -1) == eff_raw_id)
+                ),
+                None,
+            )
+        if det_match is not None:
+            if eff_raw_id is None and det_match.get("raw_id") is not None:
+                eff_raw_id = int(det_match["raw_id"])
+            if snap_frame is not None and det_match.get("bbox"):
+                box = det_match["bbox"]
+                crop = _crop_from_box(snap_frame, box, min_side=24)
+
+        res = monitoring_service.confirm_uncertain_identity(
+            eff_raw_id,
+            target_identity_id=target_identity_id,
+            confirm_new=confirm_new,
+            crop=crop,
+            box=box,
+        )
+        if eff_raw_id is not None and not res.get("uncertain"):
+            track_uncertain_display_ids.pop(eff_raw_id, None)
+        threading.Thread(
+            target=sync_monitoring_state_to_firebase, args=(True,), daemon=True
+        ).start()
+        return jsonify({"status": "success", "result": res, "identities": monitoring_service.get_identities()}), 200
+    except Exception as exc:
+        return jsonify({"status": "error", "error": str(exc)}), 400
 
 
 @flask_app.route('/monitoring/baseline')
@@ -5606,7 +6440,7 @@ def stream_publisher(cam, frame_buffer, stop_event):
         if not ok:
             continue
 
-        with frame_lock:
+        with frame_cond:
             latest_frame = frame
             latest_raw_jpeg_bytes = clean_jpeg.tobytes()
             latest_status["active"] = True
@@ -5618,6 +6452,7 @@ def stream_publisher(cam, frame_buffer, stop_event):
             if now - last_cam_info >= 1.0:
                 last_cam_info = now
                 latest_status["camera"] = cam.info()
+            frame_cond.notify_all()
 
 
 # --- Main Inference & Camera Loop ---
@@ -5660,7 +6495,9 @@ def camera_loop():
     # Detector class id -> paint slot match (for color-class fine-tunes).
     chicken_color_classes = {}
     person_model = None
+    person_device = None
     face_detector = None
+    actual_det_imgsz = DETECTOR_IMGSZ
 
     if HAS_YOLO:
         # 1. Chicken Detection Model
@@ -5764,14 +6601,26 @@ def camera_loop():
                     yolo_person_path
                 )
             if os.path.exists(yolo_person_path):
-                if model_format == "onnx":
+                # With _DML_EXEC_LOCK serializing ONNX Runtime DirectML calls,
+                # offload person veto to GPU (3.4x faster than Ryzen CPU) unless forced to CPU.
+                dml_veto = os.environ.get("POULTRYSENSE_VETO_ONNX", "1").strip().lower() not in {"0", "false", "no"}
+                if model_format == "onnx" and (backend != "directml" or dml_veto):
                     resolved_person = resolve_onnx(yolo_person_path, imgsz=384)
                 elif model_format == "openvino":
                     resolved_person = resolve_accelerated_model(yolo_person_path, imgsz=384)
                 else:
                     resolved_person = yolo_person_path
+                    if backend == "directml":
+                        person_device = "cpu"
                 person_model = YOLO(resolved_person, task='detect')
-                print(f"[INFO] Human & Hand Veto Filter active ({os.path.basename(resolved_person)})")
+                if backend == "directml" and str(resolved_person).lower().endswith(".onnx"):
+                    try:
+                        import numpy as _np
+                        person_model.predict(source=_np.zeros((384, 384, 3), dtype=_np.uint8), imgsz=384, verbose=False)
+                    except Exception:
+                        pass
+                dev_note = f", device={person_device}" if person_device else (" (DirectML)" if str(resolved_person).lower().endswith(".onnx") else "")
+                print(f"[INFO] Human & Hand Veto Filter active ({os.path.basename(resolved_person)}{dev_note})")
         except Exception as ex_p:
             print(f"[WARN] Human Veto Filter initialization warning: {ex_p}")
 
@@ -5791,8 +6640,8 @@ def camera_loop():
             try:
                 det_model.overrides["device"] = exec_device
                 import numpy as _np
-                _dummy = _np.zeros((640, 640, 3), dtype=_np.uint8)
-                det_model.predict(source=_dummy, imgsz=640, verbose=False)
+                _dummy = _np.zeros((actual_det_imgsz, actual_det_imgsz, 3), dtype=_np.uint8)
+                det_model.predict(source=_dummy, imgsz=actual_det_imgsz, verbose=False)
                 print(f"[INFO] Detector pinned to device={exec_device} and warmed up")
             except Exception as ex_wu:
                 print(f"[WARN] Detector warm-up notice: {ex_wu}")
@@ -5801,10 +6650,16 @@ def camera_loop():
         beh_path = get_model_path(BEHAVIOR_MODELS)
         if beh_path:
             try:
-                # Load as PyTorch .pt on CPU to avoid concurrent DirectML sessions
-                # (which caused DmlFusedNode 0x80004005 on RX 580).
-                print(f"[INFO] Loading Behavior Model (CPU) from: {beh_path}")
-                behavior_model = YOLO(beh_path, task='classify')
+                resolved_beh = resolve_onnx(beh_path, imgsz=CLASSIFIER_IMGSZ) if model_format == "onnx" else beh_path
+                beh_tag = "DirectML" if (backend == "directml" and str(resolved_beh).lower().endswith(".onnx")) else "CPU"
+                print(f"[INFO] Loading Behavior Model ({beh_tag}) from: {resolved_beh}")
+                behavior_model = YOLO(resolved_beh, task='classify')
+                if beh_tag == "DirectML":
+                    try:
+                        import numpy as _np
+                        behavior_model.predict(source=_np.zeros((CLASSIFIER_IMGSZ, CLASSIFIER_IMGSZ, 3), dtype=_np.uint8), imgsz=CLASSIFIER_IMGSZ, verbose=False)
+                    except Exception:
+                        pass
                 print("[INFO] Behavior Classification Model loaded successfully!")
             except Exception as e:
                 print(f"[WARN] Could not load Behavior Model: {e}")
@@ -5813,8 +6668,16 @@ def camera_loop():
         hlth_path = get_model_path(HEALTH_MODELS)
         if hlth_path:
             try:
-                print(f"[INFO] Loading Health Classifier Model (CPU) from: {hlth_path}")
-                health_model = YOLO(hlth_path, task='classify')
+                resolved_hlth = resolve_onnx(hlth_path, imgsz=HEALTH_CLASSIFIER_IMGSZ) if model_format == "onnx" else hlth_path
+                hlth_tag = "DirectML" if (backend == "directml" and str(resolved_hlth).lower().endswith(".onnx")) else "CPU"
+                print(f"[INFO] Loading Health Classifier Model ({hlth_tag}) from: {resolved_hlth}")
+                health_model = YOLO(resolved_hlth, task='classify')
+                if hlth_tag == "DirectML":
+                    try:
+                        import numpy as _np
+                        health_model.predict(source=_np.zeros((HEALTH_CLASSIFIER_IMGSZ, HEALTH_CLASSIFIER_IMGSZ, 3), dtype=_np.uint8), imgsz=HEALTH_CLASSIFIER_IMGSZ, verbose=False)
+                    except Exception:
+                        pass
                 print("[INFO] Health Classifier Model loaded successfully!")
             except Exception as e:
                 print(f"[WARN] Could not load Health Model: {e}")
@@ -5863,7 +6726,7 @@ def camera_loop():
     if (VETO_HZ > 0) and (person_model is not None or face_detector is not None):
         veto_thread = threading.Thread(
             target=veto_worker,
-            args=(frame_buffer, veto_stop, person_model, face_detector),
+            args=(frame_buffer, veto_stop, person_model, face_detector, person_device),
             daemon=True,
         )
         veto_thread.start()
@@ -5977,9 +6840,10 @@ def camera_loop():
                     tracker=tracker_cfg,
                     classes=chicken_classes,
                     conf=DETECTOR_CONF,  # Low: lets BoT-SORT's 2nd association stage keep fast/blurry/turned chickens
-                    iou=0.48,  # Standard NMS IoU threshold: suppresses duplicate boxes on the same chicken
+                    iou=0.45,  # Standard NMS IoU threshold: suppresses duplicate boxes on the same chicken
+                    agnostic_nms=True,  # Suppress overlapping multi-class boxes on the same physical bird
                     imgsz=actual_det_imgsz,
-                    max_det=int(os.environ.get("POULTRYSENSE_MAX_DET", "25")),
+                    max_det=min(MAX_TRACKED_CHICKENS, int(os.environ.get("POULTRYSENSE_MAX_DET", str(MAX_TRACKED_CHICKENS)))),
                     device=_track_device(exec_device, resolved_det),
                     verbose=False
                 )[0]
@@ -6026,15 +6890,16 @@ def camera_loop():
                         cx_cand = (box[0] + box[2]) / 2.0
                         cy_cand = (box[1] + box[3]) / 2.0
                         is_existing_track = (
-                            r_id_int in track_confirmed_raw_ids or
-                            any(
-                                np.hypot(cx_cand - pos[0], cy_cand - pos[1]) < 130.0
-                                for pos in track_last_positions.values()
-                            ) or
-                            (len(display_coasting_boxes) > 0 and any(
-                                np.hypot(cx_cand - c["cx"], cy_cand - c["cy"]) < 90.0
-                                for c in display_coasting_boxes.values()
-                            ))
+                            r_id_int in track_confirmed_raw_ids
+                            or r_id_int in track_display_ids
+                            or (
+                                len(display_coasting_boxes) > 0
+                                and any(
+                                    np.hypot(cx_cand - c["cx"], cy_cand - c["cy"]) < 90.0
+                                    for c in display_coasting_boxes.values()
+                                    if c.get("missed", 0) > 0
+                                )
+                            )
                         )
                         effective_conf_thresh = 0.20 if is_existing_track else DETECTION_CONF
                         if float(conf) < effective_conf_thresh:
@@ -6071,7 +6936,7 @@ def camera_loop():
                             # 1. Standard overlap duplicate (IoU > 0.48)
                             # 2. Nested box duplicate (one box is >= 60% inside the other)
                             # 3. Concentric duplicate (centers separated by < 35% of bird size with overlap > 0.30)
-                            if iou_val > 0.48 or iomin_val > 0.60 or (cent_dist < (min_dim * 0.35) and iou_val > 0.30):
+                            if iou_val > 0.48 or iomin_val > 0.50 or (cent_dist < (min_dim * 0.35) and iou_val > 0.30):
                                 is_dup = True
                                 # Keep the higher confidence detection
                                 if float(conf) > raw_confs[idx]:
@@ -6117,12 +6982,17 @@ def camera_loop():
                 cx = (box[0] + box[2]) / 2.0
                 cy = (box[1] + box[3]) / 2.0
 
-                # Crop for visual biometric appearance profiling. Sampling is
-                # throttled (0.75 s by default) so the tracker keeps a real
-                # crop for ID association without paying for it every frame.
+                # Crop for visual biometric appearance profiling. Always sample when
+                # this raw track is not yet resolved to a persistent Chicken ID.
                 c_crop = None
-                if monitoring_service is not None and monitoring_service.should_sample_appearance(
-                    raw_id, timestamp=curr_time
+                needs_initial_id = (
+                    monitoring_service is not None
+                    and AUTO_IDENTITY_ENABLED
+                    and raw_id not in getattr(monitoring_service.identities, "_raw_bindings", {})
+                )
+                if monitoring_service is not None and (
+                    needs_initial_id
+                    or monitoring_service.should_sample_appearance(raw_id, timestamp=curr_time)
                 ):
                     sliced = _crop_from_box(frame, box, min_side=32)
                     if sliced is not None:
@@ -6162,6 +7032,7 @@ def camera_loop():
                     "box": box,
                     "conf": conf,
                     "raw_id": raw_id,
+                    "hit_streak": track_hit_streaks.get(raw_id, 1),
                     "cx": cx,
                     "cy": cy,
                     "crop": c_crop,
@@ -6174,47 +7045,152 @@ def camera_loop():
                     ),
                 })
 
-            # 2. Color-Paint Detection & 1-to-1 Frame Arbitration + Display ID Allocation
-            frame_paint_matches = resolve_frame_paint_assignments(confirmed_candidates, frame, curr_time)
-            for cand in confirmed_candidates:
-                raw_id = cand["raw_id"]
-                box = cand["box"]
-                conf = cand["conf"]
-                cx = cand["cx"]
-                cy = cand["cy"]
-                c_crop = cand["crop"]
-                paint_match = frame_paint_matches.get(raw_id)
-
-                display_id = assign_display_id(
-                    raw_id,
-                    cx=cx,
-                    cy=cy,
-                    box=box,
-                    crop=c_crop,
-                    color_match=paint_match,
+            # 2. Persistent Visual Identification & 1-to-1 Frame Assignment (auto-assigned colors)
+            if AUTO_IDENTITY_ENABLED and monitoring_service is not None:
+                # Back-paint colour is the stable physical identity. Feed the
+                # per-track colour lock into frame resolution so a moving
+                # chicken keeps the same Chicken ID and colour.
+                for cand in confirmed_candidates:
+                    # Measured back-paint wins; the fine-tuned detector class
+                    # (red/blue) is the fallback while the paint is unreadable.
+                    paint_match = track_locked_color.get(cand["raw_id"])
+                    if paint_match is None and cand.get("crop") is not None:
+                        paint_match = detect_track_color_vote(
+                            cand["raw_id"], cand["crop"], curr_time
+                        )
+                    if paint_match is None:
+                        paint_match = cand.get("class_color")
+                    if isinstance(paint_match, dict):
+                        cand["paint_color"] = paint_match.get("color")
+                        cand["paint_confidence"] = float(
+                            paint_match.get("confidence", 0.0) or 0.0
+                        )
+                id_resolutions = monitoring_service.resolve_frame_identities(
+                    confirmed_candidates,
+                    timestamp=curr_time,
+                    allow_auto_register=True,
+                    max_identities=MAX_TRACKED_CHICKENS,
                 )
-                if display_id is None:
-                    no_slot_dropped += 1
-                    continue
+                for cand in confirmed_candidates:
+                    raw_id = cand["raw_id"]
+                    box = cand["box"]
+                    conf = cand["conf"]
+                    cx = cand["cx"]
+                    cy = cand["cy"]
+                    c_crop = cand["crop"]
+                    res = id_resolutions.get(raw_id) or {}
+                    chicken_num = res.get("chicken_number")
 
-                if paint_match is None and display_id in display_locked_color:
-                    paint_match = display_locked_color.get(display_id)
+                    if chicken_num is not None and not res.get("uncertain", False):
+                        display_id = int(chicken_num)
+                        track_uncertain_display_ids.pop(raw_id, None)
+                        # Enforce 1-to-1 raw_id -> display_id ownership
+                        for other_raw, other_disp in list(track_display_ids.items()):
+                            if other_raw != raw_id and other_disp == display_id:
+                                track_display_ids.pop(other_raw, None)
+                                track_missed_counts.pop(other_raw, None)
+                        track_display_ids[raw_id] = display_id
+                        track_missed_counts[raw_id] = 0
+                        track_last_positions[raw_id] = (cx, cy, curr_time)
+                        update_track_velocity(display_id, cx, cy, curr_time)
+                        if display_id not in track_first_seen:
+                            track_first_seen[display_id] = curr_time
+                            track_stationary_duration[display_id] = 0.0
+                    else:
+                        # Uncertain identity: assign ephemeral slot >= 101 so registered Chicken #N is never overwritten
+                        display_id = track_uncertain_display_ids.get(raw_id)
+                        if display_id is None:
+                            used_unc = set(track_uncertain_display_ids.values()) | seen_display_ids
+                            cand_slot = 101
+                            while cand_slot in used_unc:
+                                cand_slot += 1
+                            display_id = cand_slot
+                            track_uncertain_display_ids[raw_id] = display_id
+                        track_last_positions[raw_id] = (cx, cy, curr_time)
+                        update_track_velocity(display_id, cx, cy, curr_time)
+                        if display_id not in track_first_seen:
+                            track_first_seen[display_id] = curr_time
+                            track_stationary_duration[display_id] = 0.0
 
-                # 3. Box tracking: register confirmed box
-                seen_display_ids.add(display_id)
-                display_coasting_boxes[display_id] = {
-                    "box": box,
-                    "conf": conf,
-                    "missed": 0,
-                    "hits": track_hit_streaks.get(raw_id, 1),
-                    "cx": cx,
-                    "cy": cy,
-                    "raw_id": raw_id
-                }
-                display_items.append(make_display_item(
-                    display_id, box, conf, raw_id, cx, cy,
-                    crop=c_crop, is_coasting=False, color_match=paint_match
-                ))
+                    seen_display_ids.add(display_id)
+                    display_coasting_boxes[display_id] = {
+                        "box": box,
+                        "conf": conf,
+                        "missed": 0,
+                        "hits": track_hit_streaks.get(raw_id, 1),
+                        "cx": cx,
+                        "cy": cy,
+                        "raw_id": raw_id,
+                        "identity_meta": res,
+                    }
+                    display_items.append(make_display_item(
+                        display_id, box, conf, raw_id, cx, cy,
+                        crop=c_crop, is_coasting=False, color_match=None, identity_meta=res,
+                    ))
+            else:
+                frame_paint_matches = resolve_frame_paint_assignments(confirmed_candidates, frame, curr_time)
+                for cand in confirmed_candidates:
+                    if len(seen_display_ids) >= MAX_TRACKED_CHICKENS:
+                        no_slot_dropped += 1
+                        continue
+                    raw_id = cand["raw_id"]
+                    box = cand["box"]
+                    conf = cand["conf"]
+                    cx = cand["cx"]
+                    cy = cand["cy"]
+                    c_crop = cand["crop"]
+                    paint_match = frame_paint_matches.get(raw_id)
+
+                    # When scan/detection sees a brand-new track, wait briefly for back-color
+                    # voting to confirm its paint color before committing an ID slot (#10 unpainted).
+                    has_nearby_missed = any(
+                        track_missed_counts.get(r_id, 0) > 0
+                        and np.hypot(cx - pos[0], cy - pos[1]) < 160.0
+                        for r_id, pos in track_last_positions.items()
+                    ) or any(
+                        np.hypot(cx - info["cx"], cy - info["cy"]) < 160.0
+                        for info in inactive_tracks.values()
+                    )
+                    if (
+                        not is_sim
+                        and raw_id not in track_display_ids
+                        and paint_match is None
+                        and not has_nearby_missed
+                        and track_hit_streaks.get(raw_id, 0) < COLOR_CONFIRM_WAIT_FRAMES
+                    ):
+                        unconfirmed_dropped += 1
+                        continue
+
+                    display_id = assign_display_id(
+                        raw_id,
+                        cx=cx,
+                        cy=cy,
+                        box=box,
+                        crop=c_crop,
+                        color_match=paint_match,
+                    )
+                    if display_id is None:
+                        no_slot_dropped += 1
+                        continue
+
+                    if paint_match is None and display_id in display_locked_color:
+                        paint_match = display_locked_color.get(display_id)
+
+                    # 3. Box tracking: register confirmed box
+                    seen_display_ids.add(display_id)
+                    display_coasting_boxes[display_id] = {
+                        "box": box,
+                        "conf": conf,
+                        "missed": 0,
+                        "hits": track_hit_streaks.get(raw_id, 1),
+                        "cx": cx,
+                        "cy": cy,
+                        "raw_id": raw_id
+                    }
+                    display_items.append(make_display_item(
+                        display_id, box, conf, raw_id, cx, cy,
+                        crop=c_crop, is_coasting=False, color_match=paint_match
+                    ))
 
             # Anti-blink motion coasting: hold confirmed tracks for up to COAST_MAX_FRAMES missed frames
             flock_limit = MAX_TRACKED_CHICKENS
@@ -6273,7 +7249,8 @@ def camera_loop():
                                 display_items.append(make_display_item(
                                     disp_id, c_info["box"], c_info["conf"],
                                     c_info["raw_id"], c_info["cx"], c_info["cy"],
-                                    crop=None, is_coasting=True
+                                    crop=None, is_coasting=True,
+                                    identity_meta=c_info.get("identity_meta"),
                                 ))
                             else:
                                 del display_coasting_boxes[disp_id]
@@ -6284,8 +7261,14 @@ def camera_loop():
                         if disp_id not in seen_display_ids:
                             del display_coasting_boxes[disp_id]
 
-            if MAX_DISPLAY_BOXES > 0:
-                display_items = display_items[:MAX_DISPLAY_BOXES]
+            cap_limit = (
+                min(MAX_TRACKED_CHICKENS, MAX_DISPLAY_BOXES)
+                if MAX_DISPLAY_BOXES > 0
+                else MAX_TRACKED_CHICKENS
+            )
+            if len(display_items) > cap_limit:
+                display_items.sort(key=lambda it: (0 if it.get("is_coasting") else 1, float(it.get("conf", 0.0))), reverse=True)
+                display_items = display_items[:cap_limit]
             cached_display_items = display_items
 
             if DEBUG_TRACK:
@@ -6332,22 +7315,46 @@ def camera_loop():
             is_coasting = item["is_coasting"]
             # Own crop only. Never fall back to another bird's sampled crop.
             item_crop = item.get("crop")
-            item_color_match = item.get("color_match") or display_locked_color.get(display_id)
-            paint_color_name = (
-                item_color_match.get("color")
-                if isinstance(item_color_match, dict)
-                else ("unpainted" if display_id == 10 else None)
-            )
-            paint_color_conf = (
-                float(item_color_match.get("confidence", 0.0) or 0.0)
-                if isinstance(item_color_match, dict)
-                else 0.0
-            )
-            reid_source = (
-                "color_paint"
-                if isinstance(item_color_match, dict)
-                else ("unpainted_slot" if display_id == 10 else "tracker")
-            )
+            identity_meta = item.get("identity_meta") if isinstance(item.get("identity_meta"), dict) else None
+            is_uncertain_id = bool(identity_meta.get("uncertain", False)) if identity_meta else False
+            assigned_color_name = identity_meta.get("assigned_color_name") if identity_meta else None
+            assigned_color_hex = identity_meta.get("assigned_color_hex") if identity_meta else None
+            visual_chars = (identity_meta.get("visual_characteristics") or {}) if identity_meta else {}
+            visual_summary = visual_chars.get("summary", "") if isinstance(visual_chars, dict) else ""
+
+            if AUTO_IDENTITY_ENABLED and identity_meta is not None:
+                paint_color_name = identity_meta.get("color_tag")
+                paint_color_conf = float(identity_meta.get("confidence", 0.0) or 0.0)
+                reid_source = identity_meta.get("decision", "auto_visual")
+            else:
+                item_color_match = item.get("color_match") or display_locked_color.get(display_id)
+                paint_color_name = (
+                    item_color_match.get("color")
+                    if isinstance(item_color_match, dict)
+                    else ("unpainted" if display_id == 10 else None)
+                )
+                paint_color_conf = (
+                    float(item_color_match.get("confidence", 0.0) or 0.0)
+                    if isinstance(item_color_match, dict)
+                    else 0.0
+                )
+                reid_source = (
+                    "color_paint"
+                    if isinstance(item_color_match, dict)
+                    else ("unpainted_slot" if display_id == 10 else "tracker")
+                )
+                if paint_color_name:
+                    try:
+                        from monitoring.color_tag import DEFAULT_COLOR_SPECS, UNPAINTED_COLOR_KEY
+                        if paint_color_name == UNPAINTED_COLOR_KEY:
+                            assigned_color_name = "Unpainted"
+                            assigned_color_hex = "#64748B"
+                        elif paint_color_name in DEFAULT_COLOR_SPECS:
+                            spec = DEFAULT_COLOR_SPECS[paint_color_name]
+                            assigned_color_name = spec.get("display_name", paint_color_name.title())
+                            assigned_color_hex = spec.get("hex", "#10B981")
+                    except Exception:
+                        pass
             is_isolated = isolated_flags[idx]
             group_size = grouping_info[idx]["group_size"]
             nearest_neighbor_dist = grouping_info[idx]["nearest_neighbor_dist"]
@@ -6376,13 +7383,13 @@ def camera_loop():
             # Record rolling temporal motion history
             track_motion_windows[display_id].append(motion)
 
-            # Track continuous stationary duration (seconds with motion < 1.6)
-            if motion < 1.6:
+            # Track continuous stationary duration (tolerant of minor detector jitter)
+            if motion < 1.8:
                 track_stationary_duration[display_id] = track_stationary_duration.get(display_id, 0.0) + dt
-            elif motion >= 2.5:
+            elif motion >= 3.2:
                 track_stationary_duration[display_id] = 0.0
             else:
-                track_stationary_duration[display_id] = max(0.0, track_stationary_duration.get(display_id, 0.0) - (dt * 3.0))
+                track_stationary_duration[display_id] = max(0.0, track_stationary_duration.get(display_id, 0.0) - (dt * 1.5))
 
             first_seen = track_first_seen.get(display_id, curr_time)
             elapsed_obs = curr_time - first_seen
@@ -6408,6 +7415,13 @@ def camera_loop():
                     unhealthy_prob = 0.0
                     behavior_time = 0
                     health_time = 0
+
+            # Resting/lying is a normal behaviour, never pathology on its own.
+            # It is used by the monitoring logic to avoid treating a relaxed
+            # bird as a health anomaly; it does not change detection/tracking.
+            resting_posture = behavior_label in (
+                "rest", "recumbent", "sleep", "resting", "sleeping"
+            )
 
             # Queue crop to background worker if expired without blocking video stream.
             run_behavior = (curr_time - behavior_time >= CLASSIFIER_INTERVAL_SEC)
@@ -6450,16 +7464,25 @@ def camera_loop():
                 box_h=box_h
             )
             try:
-                from pipeline.zones import check_zone_overlap, load_zones
-                zone_beh = check_zone_overlap((x1, y1, x2, y2), frame.shape[1], frame.shape[0], load_zones())
-                if zone_beh:
-                    behavior_label = zone_beh
+                from pipeline.zones import check_zone_overlap, estimate_chicken_head_point, load_zones
+                active_zones = load_zones()
+                if active_zones:
+                    head_xy = estimate_chicken_head_point(crop, (x1, y1, x2, y2))
+                    zone_beh = check_zone_overlap(
+                        (x1, y1, x2, y2),
+                        frame.shape[1],
+                        frame.shape[0],
+                        active_zones,
+                        head_xy=head_xy,
+                    )
+                    if zone_beh:
+                        behavior_label = zone_beh
             except Exception:
                 pass
 
             # Locomotion Recovery: if the chicken is actively moving, walking, or foraging,
             # reset stationary duration to 0.0 immediately and clear any stale stationary alerts.
-            if behavior_label in ("walk", "peck") or motion >= 1.6:
+            if behavior_label in ("walk", "peck", "Eating", "Drinking") or motion >= 2.2:
                 track_stationary_duration[display_id] = 0.0
                 stationary_sec = 0.0
                 if display_id in gemini_escalator.verdicts:
@@ -6468,6 +7491,14 @@ def camera_loop():
                         print(f"[AI Vision] Chicken #{display_id} resumed active locomotion ({behavior_label}) — resetting alert to Normal.")
                         gemini_escalator.verdicts.pop(display_id, None)
                         gemini_escalator.active_alerts.pop(display_id, None)
+
+            # Re-evaluate resting_posture AFTER TemporalBehaviorFilter + zone checks so resting
+            # detections properly benefit from resting posture thresholds and never show recumbent.
+            if (behavior_label or "").lower() == "recumbent":
+                behavior_label = "rest"
+            resting_posture = (behavior_label or "").lower() in (
+                "rest", "sleep", "resting", "sleeping"
+            )
 
             # 1. Sample behavior history at 2 Hz. Recomputing a 180-second
             # history on every detection tick is expensive and adds no useful
@@ -6491,6 +7522,9 @@ def camera_loop():
             baseline = behavior_baseline_cache.get(display_id, behavior_history.get_baseline(display_id))
 
             # 2. Calibration vs 5-Component Weighted Anomaly Evaluation
+            anomaly_info = {}
+            live_baseline_anomaly = False
+            live_baseline_summary = ""
             if not evaluation_window_open(elapsed_obs, unhealthy_prob, is_sim=is_sim):
                 health_label = "Observing"
                 anomaly_score = 0
@@ -6498,270 +7532,394 @@ def camera_loop():
                 gemini_summary = ""
                 gemini_verified = False
                 health_detail = f"Checking health... {elapsed_obs:.0f}/{OBSERVATION_WINDOW:.0f}s"
-                color = get_id_color(display_id)  # Maintain standard ID color during observation
+                color = (
+                    (0, 191, 255) if is_uncertain_id
+                    else (_hex_to_bgr(assigned_color_hex) if assigned_color_hex else get_id_color(display_id))
+                )
                 healthy_count += 1
             else:
                 # 3. Compute 5-Component Weighted Anomaly Score (throttled to every 2s)
                 now_anom = time.time()
-                if display_id not in anomaly_cache or (now_anom - anomaly_cache_time.get(display_id, 0.0)) >= 2.0:
-                    anomaly_info = anomaly_engine.compute_anomaly(
-                        stats=stats,
-                        baseline=baseline,
-                        unhealthy_prob=unhealthy_prob,
-                        is_isolated=is_isolated,
-                        stationary_sec=stationary_sec,
-                        behavior_label=behavior_label
-                    )
-                    anomaly_cache[display_id] = anomaly_info
-                    anomaly_cache_time[display_id] = now_anom
-                else:
-                    anomaly_info = anomaly_cache[display_id]
-                anomaly_score = anomaly_info["anomaly_score"]
-                anomaly_tier = anomaly_info["anomaly_tier"]
-
-                # 4. Map to 4-tier decision hierarchy (LOCAL PRELIMINARY — Gemini overrides below)
-                if anomaly_tier == "Normal":
-                    health_label = "Healthy"
-                    if behavior_label == "walk":
-                        health_detail = "Normal Locomotion (Gait Score 0-1)"
-                    elif behavior_label == "peck":
-                        health_detail = "Active Foraging Behavior"
-                    elif behavior_label in ("rest", "sleep") or stationary_sec >= 15.0:
-                        health_detail = f"Normal Resting / Sleeping ({stationary_sec:.0f}s)"
-                    elif behavior_label == "stand":
-                        health_detail = "Normal Standing Posture"
-                    else:
-                        health_detail = "Adequate Movement Detected"
-                    color = get_id_color(display_id)
-                    healthy_count += 1
-                elif anomaly_tier == "Monitor":
-                    health_label = "Monitor"
-                    if behavior_label == "recumbent":
-                        health_detail = f"Recumbent / Low Activity ({int(unhealthy_prob * 100)}% visual severity)"
-                    elif behavior_label == "stand":
-                        health_detail = f"Standing Upright ({stationary_sec:.0f}s)"
-                    elif is_isolated:
-                        health_detail = "Flock Edge / Moderate Separation"
-                    elif stationary_sec >= 25.0:
-                        health_detail = f"Extended Resting Pause ({stationary_sec:.0f}s)"
-                    else:
-                        health_detail = "Mild Activity Deviation"
-                    color = (0, 215, 255)  # Amber-Yellow
-                    observing_count += 1
-                elif anomaly_tier == "Suspicious":
-                    health_label = "Needs Attention"
-                    if behavior_label == "recumbent":
-                        health_detail = f"Recumbent / Lethargic Posture ({int(unhealthy_prob * 100)}% visual severity)"
-                    elif behavior_label == "stand":
-                        health_detail = f"Stationary Standing ({stationary_sec:.0f}s)"
-                    elif is_isolated and stats["isolation_pct"] >= 50.0:
-                        health_detail = "Persistent Isolation & Inactivity"
-                    elif stationary_sec >= 45.0:
-                        health_detail = f"Prolonged Immobility ({stationary_sec:.0f}s)"
-                    else:
-                        health_detail = f"Suspicious Activity ({anomaly_score}%)"
-                    color = (0, 140, 255)  # Bright Amber-Orange
-                    warning_count += 1
-                else:  # High Concern (>= 80)
-                    health_label = "High Concern"
-                    if behavior_label == "recumbent":
-                        health_detail = f"Recumbent / Down on Ground ({int(unhealthy_prob * 100)}%)"
-                    elif behavior_label == "stand":
-                        health_detail = f"Immobile Standing ({stationary_sec:.0f}s)"
-                    else:
-                        health_detail = f"Severe Lethargy Marker ({stationary_sec:.0f}s immobile)"
-                    # Prior to Gemini confirmation, hold at Amber-Orange (Suspicious/Evaluating) instead of Red
-                    color = (0, 140, 255)  # Bright Amber-Orange
-                    unhealthy_count += 1
-
-                # 5. Multimodal abnormal-behavior and sensor-stress analysis with Gemini.
-                # Triggered when ANY abnormal behavior or environmental stress is detected:
-                # - Prolonged immobility / recumbency
-                # - Lethargic posture (classifier / posture sub-score)
-                # - Persistent flock isolation
-                # - Thermal stress (ambient temperature > 30°C or < 18°C from ESP32 DHT22)
-                # - Composite anomaly tier (Suspicious / High Concern)
-                abnormal_triggers = []
-                if behavior_label == "recumbent":
-                    abnormal_triggers.append(f"Abnormal recumbent posture / unable to stand ({unhealthy_prob:.2f})")
-                elif unhealthy_prob >= 0.75:
-                    abnormal_triggers.append(f"Visual posture/plumage anomaly ({unhealthy_prob:.2f})")
-
-                if stationary_sec >= DAYTIME_RECUMBENT_THRESHOLD_SEC:
-                    abnormal_triggers.append(f"Prolonged immobility ({stationary_sec:.0f}s >= {DAYTIME_RECUMBENT_THRESHOLD_SEC:.0f}s threshold)")
-                elif stationary_sec >= GEMINI_TRIGGER_STATIONARY_SEC and behavior_label in ("rest", "stand", "sit", "recumbent"):
-                    abnormal_triggers.append(f"Extended stationary resting ({stationary_sec:.0f}s >= {GEMINI_TRIGGER_STATIONARY_SEC:.0f}s)")
-
-                if unhealthy_prob >= 0.75 or anomaly_info.get("sub_scores", {}).get("posture", 0) >= 60.0:
-                    abnormal_triggers.append(f"Lethargic posture / visual anomaly score ({unhealthy_prob:.2f})")
-
-                if is_isolated and (stats.get("isolation_pct", 0) >= 40.0 and elapsed_obs >= OBSERVATION_WINDOW):
-                    abnormal_triggers.append(f"Spatial isolation away from flock ({stats.get('isolation_pct', 0):.0f}%)")
-
-                curr_t_check, _, _ = get_current_climate()
-                if curr_t_check is not None:
-                    if curr_t_check > 30.0 and (stationary_sec >= GEMINI_TRIGGER_STATIONARY_SEC or motion < 1.6):
-                        abnormal_triggers.append(f"Heat stress condition ({curr_t_check:.1f}°C > 30°C with reduced activity)")
-                    elif curr_t_check < 18.0 and (stationary_sec >= GEMINI_TRIGGER_STATIONARY_SEC or motion < 1.6):
-                        abnormal_triggers.append(f"Cold stress condition ({curr_t_check:.1f}°C < 18°C with huddled inactivity)")
-
-                if anomaly_tier in ("Suspicious", "High Concern") or anomaly_score >= 65:
-                    abnormal_triggers.append(f"High anomaly score ({anomaly_tier} {anomaly_score}%)")
-
-                # Sustained observation gate: Gemini evaluates ONLY when abnormal behavior is sustained,
-                # never on immediate single-frame transients or newly appeared chickens still calibrating.
-                high_risk = unhealthy_prob >= EARLY_HIGH_RISK_UNHEALTHY_PROB
-                obs_threshold = 4.0 if is_sim else (
-                    EARLY_HIGH_RISK_OBS_WINDOW if high_risk else OBSERVATION_WINDOW
+                # Primary reference: this chicken's own multi-day baseline.
+                # Fixed stationary durations are supporting context only.
+                live_baseline = {}
+                baseline_trusted = False
+                live_identity_id = (
+                    (identity_meta.get("identity_id") if isinstance(identity_meta, dict) else None)
+                    or (f"color_{paint_color_name}" if paint_color_name else None)
                 )
-                stat_trigger_sec = 4.0 if is_sim else (
-                    EARLY_HIGH_RISK_OBS_WINDOW if high_risk else GEMINI_TRIGGER_STATIONARY_SEC
-                )
-                daytime_threshold = 12.0 if is_sim else DAYTIME_RECUMBENT_THRESHOLD_SEC
-
-                is_sustained_recumbency = (
-                    behavior_label == "recumbent"
-                    and (stationary_sec >= stat_trigger_sec or stationary_sec >= (4.0 if is_sim else 15.0))
-                    and elapsed_obs >= obs_threshold
-                )
-                is_prolonged_immobility = (
-                    stationary_sec >= daytime_threshold
-                    and elapsed_obs >= obs_threshold
-                )
-                is_sustained_anomaly = (
-                    (anomaly_tier in ("Suspicious", "High Concern") or anomaly_score >= 65)
-                    and stationary_sec >= stat_trigger_sec
-                    and elapsed_obs >= obs_threshold
-                )
-
-                is_abnormal_flagged = (
-                    is_sustained_recumbency
-                    or is_prolonged_immobility
-                    or is_sustained_anomaly
-                )
-
-                if is_abnormal_flagged and crop.size > 0 and crop.shape[0] >= 20 and crop.shape[1] >= 20:
-                    # Snapshot is written inside request_verdict_async (once per
-                    # cooldown window), so we must NOT write it here every frame:
-                    # a per-frame disk write on the main loop is what caused the
-                    # visible lag / FPS collapse during EVALUATING.
-                    snapshot_file = os.path.join(SCRIPT_DIR, "flagged_chicken.jpg")
-
-                    # Per-chicken cooldown: one bird's alert never blocks the flock.
+                if not live_identity_id and monitoring_service is not None:
+                    live_identity_id = monitoring_service.identities._bindings.get(int(display_id))
+                if monitoring_service is not None and live_identity_id:
                     try:
-                        if is_track_cooldown_active(display_id, curr_time):
-                            if curr_time - _last_cooldown_log_time >= 30.0:
-                                _last_cooldown_log_time = curr_time
-                                rem = int(get_track_cooldown_remaining(display_id, curr_time))
-                                print(f"[COOLDOWN] Chicken #{display_id} cooling down ({rem}s remaining / {GLOBAL_ALERT_COOLDOWN_SEC:.0f}s). Skipping Gemini query.")
-                        elif is_global_cooldown_active(curr_time):
-                            pass  # short system-wide gap between calls; retry on a later frame
-                        else:
-                            gemini_escalator.request_verdict_async(
-                                track_id=display_id,
-                                stats=stats,
-                                baseline=baseline,
-                                anomaly_info=anomaly_info,
-                                crop=crop,
-                                curr_time=curr_time,
-                                is_isolated=is_isolated,
-                                stationary_sec=stationary_sec,
-                                snapshot_path=snapshot_file,
-                                abnormal_flags=abnormal_triggers,
-                                behavior_label=behavior_label
-                            )
-                    except Exception as ex_cd:
-                        print(f"[COOLDOWN] Warning during alert cooldown check: {ex_cd}")
+                        live_baseline = monitoring_service.get_live_baseline(live_identity_id)
+                        baseline_trusted = bool(live_baseline.get("trusted", False))
+                    except Exception:
+                        live_baseline = {}
+                        baseline_trusted = False
 
-                # 6. GEMINI VERDICT OVERRIDE — Gemini is the definitive authority.
-                gemini_verdict = gemini_escalator.get_verdict(display_id)
-                gemini_summary = ""
-                gemini_verified = False
-                gemini_severity = "Low"
+                if not baseline_trusted and isinstance(_scan_state.get("prev_baseline"), dict):
+                    pb = _scan_state["prev_baseline"]
+                    if int(pb.get("days_count", 0) or 0) >= 1:
+                        live_baseline = {
+                            "trusted": True,
+                            "clean_days": int(pb.get("days_count", 1) or 1),
+                            "consecutive_days": int(pb.get("days_count", 1) or 1),
+                            "required_days": 1,
+                            "aggregate": {
+                                "walk": float(pb.get("walk_pct", 0.0) or 0.0),
+                                "peck": float(pb.get("peck_pct", 0.0) or 0.0),
+                                "rest": float(pb.get("rest_pct", 0.0) or 0.0),
+                                "stand": float(pb.get("stand_pct", 0.0) or 0.0),
+                                "recumbent": float(pb.get("recumbent_pct", 0.0) or 0.0),
+                                "rest_lying_pct": float(pb.get("rest_pct", 0.0) or 0.0) + float(pb.get("recumbent_pct", 0.0) or 0.0),
+                                "avg_motion": float(pb.get("avg_motion", 0.0) or 0.0),
+                            },
+                            "last_day": {},
+                            "last_day_comparison": {},
+                        }
+                        baseline_trusted = True
 
-                # Condition-Collapse Invalidation Guard:
-                # If a bird was previously evaluated as Normal, but NOW collapses into true recumbent posture
-                # or experiences prolonged immobility >= 60s with severe visual sickness:
-                # The old Normal verdict is INVALIDATED and purged so acute sickness is NEVER hidden!
-                is_condition_collapsed = (
-                    behavior_label == "recumbent"
-                    or (stationary_sec >= DAYTIME_RECUMBENT_THRESHOLD_SEC and unhealthy_prob >= 0.75)
-                )
-                if gemini_verdict and gemini_verdict.get("tier") == "Normal" and is_condition_collapsed:
-                    gemini_escalator.verdicts.pop(display_id, None)
-                    gemini_verdict = None
-                    with _global_cooldown_lock:
-                        _last_alert_timestamp_by_id.pop(display_id, None)
-
-                if gemini_verdict and gemini_verdict.get("gemini_evaluated", False):
-                    gemini_verified = True
-                    gemini_tier = gemini_verdict["tier"]
-                    gemini_label = gemini_verdict["label"]
-                    gemini_severity = gemini_verdict.get("severity", "Low")
-                    gemini_reason = gemini_verdict["reason"]
-                    gemini_summary = f"Gemini: {gemini_reason}"
-
-                    # Undo local counter increments before applying Gemini override
-                    if anomaly_tier == "Normal":
-                        healthy_count -= 1
-                    elif anomaly_tier == "Monitor":
-                        observing_count -= 1
-                    elif anomaly_tier == "Suspicious":
-                        warning_count -= 1
-                    elif anomaly_tier == "High Concern":
-                        unhealthy_count -= 1
-
-                    # Apply Gemini's verdict as the definitive tier
-                    anomaly_tier = gemini_tier
-                    health_detail = gemini_reason
-
-                    if gemini_tier == "Normal":
-                        anomaly_score = gemini_verdict.get("anomaly_score", min(anomaly_score, 15))
+                live_baseline_anomaly = False
+                live_baseline_summary = ""
+                if not ALLOW_LIVE_SHORT_TERM_ALERTS:
+                    # Never raise Needs Attention or Critical in short live time slices.
+                    # Continuously record behavior into the day accumulator and evaluate
+                    # health anomalies from completed monitoring days vs learned baselines.
+                    consec_days = int(live_baseline.get("consecutive_days", live_baseline.get("clean_days", 0)) or 0)
+                    req_days = int(live_baseline.get("required_days", 1) or 1)
+                    anomaly_score = 0
+                    anomaly_tier = "Normal"
+                    if baseline_trusted:
                         health_label = "Healthy"
-                        color = get_id_color(display_id)
-                        healthy_count += 1
-                    elif gemini_tier == "Monitor":
-                        anomaly_score = gemini_verdict.get("anomaly_score", 40)
-                        health_label = "Monitor"
-                        color = (0, 215, 255)
-                        observing_count += 1
-                    elif gemini_tier == "Suspicious":
-                        anomaly_score = gemini_verdict.get("anomaly_score", max(65, min(anomaly_score, 79)))
-                        health_label = "Needs Attention"
-                        color = (0, 140, 255)
-                        warning_count += 1
-                    else:  # High Concern
-                        anomaly_score = gemini_verdict.get("anomaly_score", max(85, anomaly_score))
-                        health_label = "Critical Alert"
-                        color = (70, 70, 255)
-                        unhealthy_count += 1
+                        health_detail = f"Baseline Ready ({consec_days}d) • Recording {behavior_label}"
+                        cls_state = "Healthy"
+                        basis_state = "baseline_consistent"
+                    else:
+                        health_label = "Learning Baseline"
+                        health_detail = f"Learning Baseline ({consec_days}/{req_days}d) • Recording {behavior_label}"
+                        cls_state = "Establishing"
+                        basis_state = "establishing"
+                    color = (
+                        (0, 191, 255) if is_uncertain_id
+                        else (_hex_to_bgr(assigned_color_hex) if assigned_color_hex else get_id_color(display_id))
+                    )
+                    healthy_count += 1
+                    anomaly_info = {
+                        "anomaly_score": 0,
+                        "anomaly_tier": "Normal",
+                        "classification": cls_state,
+                        "anomaly_basis": basis_state,
+                        "baseline_trusted": baseline_trusted,
+                        "deviations": [],
+                        "explanation": health_detail,
+                    }
+                    gemini_summary = ""
+                    gemini_verified = False
+                    gemini_severity = "Low"
                 else:
-                    # No Gemini verdict yet — use local heuristic summary
-                    gemini_summary = gemini_escalator.get_chicken_summary(display_id)
+                    if display_id not in anomaly_cache or (now_anom - anomaly_cache_time.get(display_id, 0.0)) >= 2.0:
+                        anomaly_info = anomaly_engine.compute_anomaly(
+                            stats=stats,
+                            baseline=baseline,
+                            unhealthy_prob=unhealthy_prob,
+                            is_isolated=is_isolated,
+                            stationary_sec=stationary_sec,
+                            behavior_label=behavior_label,
+                            individual_baseline=live_baseline.get("aggregate") or None,
+                            baseline_trusted=baseline_trusted,
+                            last_day_baseline=live_baseline.get("last_day") or None,
+                        )
+                        anomaly_cache[display_id] = anomaly_info
+                        anomaly_cache_time[display_id] = now_anom
+                    else:
+                        anomaly_info = anomaly_cache[display_id]
+                    anomaly_score = anomaly_info["anomaly_score"]
+                    anomaly_tier = anomaly_info["anomaly_tier"]
+
+                    # 4. Map to 4-tier decision hierarchy (LOCAL PRELIMINARY — Gemini overrides below)
+                    if anomaly_tier == "Normal":
+                        health_label = "Healthy"
+                        if behavior_label == "walk":
+                            health_detail = "Normal Locomotion (Gait Score 0-1)"
+                        elif behavior_label == "peck":
+                            health_detail = "Active Foraging Behavior"
+                        elif behavior_label in ("rest", "sleep", "recumbent", "resting", "sleeping") or stationary_sec >= 15.0:
+                            health_detail = f"Normal Resting / Sleeping ({stationary_sec:.0f}s)"
+                        elif behavior_label == "stand":
+                            health_detail = "Normal Standing Posture"
+                        else:
+                            health_detail = "Adequate Movement Detected"
+                        color = (
+                            (0, 191, 255) if is_uncertain_id
+                            else (_hex_to_bgr(assigned_color_hex) if assigned_color_hex else get_id_color(display_id))
+                        )
+                        healthy_count += 1
+                    elif anomaly_tier == "Monitor":
+                        health_label = "Monitor"
+                        if resting_posture:
+                            health_detail = f"Resting / Low Activity ({stationary_sec:.0f}s)"
+                        elif behavior_label == "stand":
+                            health_detail = f"Standing Upright ({stationary_sec:.0f}s)"
+                        elif is_isolated:
+                            health_detail = "Flock Edge / Moderate Separation"
+                        elif stationary_sec >= 25.0:
+                            health_detail = f"Extended Resting Pause ({stationary_sec:.0f}s)"
+                        else:
+                            health_detail = "Mild Activity Deviation"
+                        color = (0, 215, 255)  # Amber-Yellow
+                        observing_count += 1
+                    elif anomaly_tier == "Suspicious":
+                        health_label = "Needs Attention"
+                        if resting_posture:
+                            health_detail = f"Resting / Low Activity ({int(unhealthy_prob * 100)}% visual severity)"
+                        elif behavior_label == "stand":
+                            health_detail = f"Stationary Standing ({stationary_sec:.0f}s)"
+                        elif is_isolated and stats["isolation_pct"] >= 50.0:
+                            health_detail = "Persistent Isolation & Inactivity"
+                        elif stationary_sec >= 45.0:
+                            health_detail = f"Prolonged Immobility ({stationary_sec:.0f}s)"
+                        else:
+                            health_detail = f"Suspicious Activity ({anomaly_score}%)"
+                        color = (0, 140, 255)  # Bright Amber-Orange
+                        warning_count += 1
+                    else:  # High Concern (>= 80)
+                        health_label = "High Concern"
+                        if resting_posture:
+                            health_detail = f"Resting on Ground ({int(unhealthy_prob * 100)}%)"
+                        elif behavior_label == "stand":
+                            health_detail = f"Immobile Standing ({stationary_sec:.0f}s)"
+                        else:
+                            health_detail = f"Severe Lethargy Marker ({stationary_sec:.0f}s immobile)"
+                        # Prior to Gemini confirmation, hold at Amber-Orange (Suspicious/Evaluating) instead of Red
+                        color = (0, 140, 255)  # Bright Amber-Orange
+                        unhealthy_count += 1
+
+                    # Explain the evidence. The individual baseline deviation, not a
+                    # fixed duration, is what makes a bird's badge meaningful.
+                    if anomaly_info.get("deviations"):
+                        health_detail = anomaly_info.get("explanation", health_detail)
+                    elif not anomaly_info.get("baseline_trusted", False):
+                        progress_days = int(live_baseline.get("consecutive_days", 0) or 0)
+                        required_days = int(live_baseline.get("required_days", 1) or 1)
+                        health_detail = (
+                            f"Learning baseline ({progress_days}/{required_days}); {health_detail}"
+                        )
+
+                    # 5. Multimodal abnormal-behavior and sensor-stress analysis with Gemini.
+                    abnormal_triggers = []
+                    baseline_deviations = list(anomaly_info.get("deviations") or [])
+                    posture_sub = float(anomaly_info.get("sub_scores", {}).get("posture", 0.0) or 0.0)
+                    visual_threshold = 0.92 if resting_posture else 0.80
+                    visual_sub_threshold = 90.0 if resting_posture else 75.0
+                    has_visual_evidence = bool(
+                        unhealthy_prob >= visual_threshold
+                        or posture_sub >= visual_sub_threshold
+                    )
+                    has_baseline_evidence = bool(baseline_deviations) and bool(
+                        anomaly_info.get("baseline_trusted", False)
+                    )
+                    has_isolation_evidence = (
+                        is_isolated
+                        and stats.get("isolation_pct", 0.0) >= 40.0
+                        and elapsed_obs >= OBSERVATION_WINDOW
+                    )
+                    curr_t_check, _, _ = get_current_climate()
+                    has_thermal_evidence = bool(
+                        curr_t_check is not None
+                        and (curr_t_check > 30.0 or curr_t_check < 18.0)
+                        and (stationary_sec >= GEMINI_TRIGGER_STATIONARY_SEC or motion < 1.6)
+                    )
+                    primary_evidence = bool(
+                        has_visual_evidence
+                        or has_baseline_evidence
+                        or has_isolation_evidence
+                        or has_thermal_evidence
+                    )
+
+                    if baseline_deviations:
+                        abnormal_triggers.append(
+                            "Individual baseline deviation: " + "; ".join(baseline_deviations)
+                        )
+                    if resting_posture and has_visual_evidence:
+                        abnormal_triggers.append(
+                            f"Resting posture with high visual anomaly score ({unhealthy_prob:.2f})"
+                        )
+                    elif has_visual_evidence:
+                        abnormal_triggers.append(f"Visual posture/plumage anomaly ({unhealthy_prob:.2f})")
+
+                    if has_isolation_evidence:
+                        abnormal_triggers.append(f"Spatial isolation away from flock ({stats.get('isolation_pct', 0):.0f}%)")
+
+                    if has_thermal_evidence:
+                        if curr_t_check > 30.0:
+                            abnormal_triggers.append(
+                                f"Heat stress condition ({curr_t_check:.1f}°C > 30°C with reduced activity)"
+                            )
+                        else:
+                            abnormal_triggers.append(
+                                f"Cold stress condition ({curr_t_check:.1f}°C < 18°C with huddled inactivity)"
+                            )
+
+                    if (anomaly_tier in ("Suspicious", "High Concern") or anomaly_score >= 65) and primary_evidence:
+                        abnormal_triggers.append(f"High anomaly score ({anomaly_tier} {anomaly_score}%)")
+
+                    if primary_evidence and stationary_sec >= GEMINI_TRIGGER_STATIONARY_SEC:
+                        abnormal_triggers.append(
+                            f"Stationary duration ({stationary_sec:.0f}s) is supporting context only"
+                        )
+
+                    high_risk = unhealthy_prob >= EARLY_HIGH_RISK_UNHEALTHY_PROB
+                    obs_threshold = 4.0 if is_sim else (
+                        EARLY_HIGH_RISK_OBS_WINDOW if high_risk else OBSERVATION_WINDOW
+                    )
+                    stat_trigger_sec = 4.0 if is_sim else (
+                        EARLY_HIGH_RISK_OBS_WINDOW if high_risk else GEMINI_TRIGGER_STATIONARY_SEC
+                    )
+                    daytime_threshold = 12.0 if is_sim else DAYTIME_RECUMBENT_THRESHOLD_SEC
+
+                    is_sustained_recumbency = (
+                        resting_posture
+                        and (stationary_sec >= stat_trigger_sec or stationary_sec >= (4.0 if is_sim else 15.0))
+                        and elapsed_obs >= obs_threshold
+                        and (has_visual_evidence or has_baseline_evidence)
+                    )
+                    is_prolonged_immobility = (
+                        stationary_sec >= daytime_threshold
+                        and elapsed_obs >= obs_threshold
+                        and primary_evidence
+                    )
+                    is_sustained_anomaly = (
+                        (anomaly_tier in ("Suspicious", "High Concern") or anomaly_score >= 65)
+                        and elapsed_obs >= obs_threshold
+                        and primary_evidence
+                    )
+
+                    is_abnormal_flagged = (
+                        is_sustained_recumbency
+                        or is_prolonged_immobility
+                        or is_sustained_anomaly
+                    )
+
+                    if is_abnormal_flagged and crop.size > 0 and crop.shape[0] >= 20 and crop.shape[1] >= 20:
+                        snapshot_file = os.path.join(SCRIPT_DIR, "flagged_chicken.jpg")
+
+                        try:
+                            if is_track_cooldown_active(display_id, curr_time):
+                                if curr_time - _last_cooldown_log_time >= 30.0:
+                                    _last_cooldown_log_time = curr_time
+                                    rem = int(get_track_cooldown_remaining(display_id, curr_time))
+                                    print(f"[COOLDOWN] Chicken #{display_id} cooling down ({rem}s remaining / {GLOBAL_ALERT_COOLDOWN_SEC:.0f}s). Skipping Gemini query.")
+                            elif is_global_cooldown_active(curr_time):
+                                pass
+                            else:
+                                gemini_escalator.request_verdict_async(
+                                    track_id=display_id,
+                                    stats=stats,
+                                    baseline=baseline,
+                                    anomaly_info=anomaly_info,
+                                    crop=crop,
+                                    curr_time=curr_time,
+                                    is_isolated=is_isolated,
+                                    stationary_sec=stationary_sec,
+                                    snapshot_path=snapshot_file,
+                                    abnormal_flags=abnormal_triggers,
+                                    behavior_label=behavior_label
+                                )
+                        except Exception as ex_cd:
+                            print(f"[COOLDOWN] Warning during alert cooldown check: {ex_cd}")
+
+                    # 6. GEMINI VERDICT OVERRIDE — Gemini is the definitive authority.
+                    gemini_verdict = gemini_escalator.get_verdict(display_id)
+                    gemini_summary = ""
+                    gemini_verified = False
+                    gemini_severity = "Low"
+
+                    is_condition_collapsed = bool(
+                        (not resting_posture and unhealthy_prob >= 0.90)
+                        or has_baseline_evidence
+                    )
+                    if gemini_verdict and gemini_verdict.get("tier") == "Normal" and is_condition_collapsed:
+                        gemini_escalator.verdicts.pop(display_id, None)
+                        gemini_verdict = None
+                        with _global_cooldown_lock:
+                            _last_alert_timestamp_by_id.pop(display_id, None)
+
+                    if gemini_verdict and gemini_verdict.get("gemini_evaluated", False):
+                        gemini_verified = True
+                        gemini_tier = gemini_verdict["tier"]
+                        gemini_label = gemini_verdict["label"]
+                        gemini_severity = gemini_verdict.get("severity", "Low")
+                        gemini_reason = gemini_verdict["reason"]
+                        gemini_summary = f"Gemini: {gemini_reason}"
+
+                        if anomaly_tier == "Normal":
+                            healthy_count -= 1
+                        elif anomaly_tier == "Monitor":
+                            observing_count -= 1
+                        elif anomaly_tier == "Suspicious":
+                            warning_count -= 1
+                        elif anomaly_tier == "High Concern":
+                            unhealthy_count -= 1
+
+                        anomaly_tier = gemini_tier
+                        health_detail = gemini_reason
+
+                        if gemini_tier == "Normal":
+                            anomaly_score = gemini_verdict.get("anomaly_score", min(anomaly_score, 15))
+                            health_label = "Healthy"
+                            color = (
+                                (0, 191, 255) if is_uncertain_id
+                                else (_hex_to_bgr(assigned_color_hex) if assigned_color_hex else get_id_color(display_id))
+                            )
+                            healthy_count += 1
+                        elif gemini_tier == "Monitor":
+                            anomaly_score = gemini_verdict.get("anomaly_score", 40)
+                            health_label = "Monitor"
+                            color = (0, 215, 255)
+                            observing_count += 1
+                        elif gemini_tier == "Suspicious":
+                            anomaly_score = gemini_verdict.get("anomaly_score", max(65, min(anomaly_score, 79)))
+                            health_label = "Needs Attention"
+                            color = (0, 140, 255)
+                            warning_count += 1
+                        else:  # High Concern
+                            anomaly_score = gemini_verdict.get("anomaly_score", max(85, anomaly_score))
+                            health_label = "Critical Alert"
+                            color = (70, 70, 255)
+                            unhealthy_count += 1
+                    else:
+                        gemini_summary = gemini_escalator.get_chicken_summary(display_id)
 
             # Draw HUD Box
             draw_hud_box(frame, (x1, y1), (x2, y2), color, thickness=2)
 
-            # Clean minimal badge with Gemini verification indicator
-            color_badge_prefix = f"#{display_id} {paint_color_name.upper()}" if paint_color_name else f"#{display_id}"
+            # Clean minimal badge with ID number and behavior only.
+            # Paint color runs in the background for consistent ID tracking
+            # but is not shown on the HUD badge.
+            if is_uncertain_id:
+                color_badge_prefix = "? UNCERTAIN"
+            else:
+                color_badge_prefix = f"#{display_id}"
             gemini_check = " \u2713" if gemini_verified else ""
+            behavior_badge = "RESTING" if resting_posture else behavior_label.upper()
             if elapsed_obs < OBSERVATION_WINDOW and unhealthy_prob < 0.45:
-                badge_text = f"{color_badge_prefix} {behavior_label.upper()}"
+                badge_text = f"{color_badge_prefix} {behavior_badge}"
             elif gemini_verified:
                 if anomaly_tier == "Normal":
-                    badge_text = f"{color_badge_prefix} {behavior_label.upper()}{gemini_check}"
+                    badge_text = f"{color_badge_prefix} {behavior_badge}{gemini_check}"
                 elif anomaly_tier == "Monitor":
                     badge_text = f"{color_badge_prefix} WATCH{gemini_check}"
                 elif anomaly_tier == "Suspicious":
                     badge_text = f"{color_badge_prefix} ATTENTION{gemini_check}"
                 else:
                     badge_text = f"{color_badge_prefix} CRITICAL ALERT{gemini_check}"
-            elif behavior_label == "recumbent":
-                badge_text = f"{color_badge_prefix} RECUMBENT"
-            elif behavior_label in ("walk", "peck") or stationary_sec < 5.0:
-                badge_text = f"{color_badge_prefix} {behavior_label.upper()}"
+            elif resting_posture:
+                badge_text = f"{color_badge_prefix} RESTING"
+            elif behavior_label in ("walk", "peck", "Eating", "Drinking") or stationary_sec < 5.0:
+                badge_text = f"{color_badge_prefix} {behavior_badge}"
             elif anomaly_tier == "Normal":
-                badge_text = f"{color_badge_prefix} {behavior_label.upper()}"
+                badge_text = f"{color_badge_prefix} {behavior_badge}"
             elif anomaly_tier in ("Monitor", "Suspicious"):
                 badge_text = f"{color_badge_prefix} WATCH"
             elif anomaly_tier == "High Concern":
@@ -6796,16 +7954,32 @@ def camera_loop():
             else:
                 _vx, _vy = track_velocities.get(display_id, (0.0, 0.0))
 
-            # Immediate critical immobility / unable-to-walk / mortality check
+            # Immediate critical immobility / unable-to-walk check.
+            # Critical is NEVER inferred from elapsed minutes/seconds. It needs
+            # the visual authority (Gemini High/Critical) or a genuine acute
+            # collapse on a non-resting posture. A chicken that is simply
+            # resting/recumbent stays at Watch at most.
             gemini_lower = (gemini_summary or "").lower()
             gemini_critical_keywords = any(
                 kw in gemini_lower
                 for kw in ("unable to walk", "cannot walk", "paralyz", "dead", "moribund", "immobile", "collapse")
             )
-            is_critically_immobile = (
-                (stationary_sec >= CRITICAL_IMMOBILE_SEC and motion < 0.25 and (behavior_label == "recumbent" or unhealthy_prob >= 0.70))
-                or (gemini_verified and anomaly_tier == "High Concern" and gemini_critical_keywords)
+            gemini_acute = bool(
+                gemini_verified
+                and anomaly_tier == "High Concern"
+                and (
+                    gemini_severity in ("High", "Critical")
+                    or gemini_critical_keywords
+                )
             )
+            visual_collapse = bool(
+                ALLOW_LIVE_SHORT_TERM_ALERTS
+                and (not resting_posture)
+                and unhealthy_prob >= 0.92
+                and stationary_sec >= CRITICAL_IMMOBILE_SEC
+                and motion < 0.25
+            )
+            is_critically_immobile = (gemini_acute and ALLOW_LIVE_SHORT_TERM_ALERTS) or visual_collapse
             if is_critically_immobile:
                 anomaly_tier = "High Concern"
                 anomaly_score = max(anomaly_score, 95)
@@ -6827,6 +8001,13 @@ def camera_loop():
                 "health_detail": health_detail,
                 "anomaly_score": anomaly_score,
                 "anomaly_tier": anomaly_tier,
+                "classification": anomaly_info.get("classification") or (
+                    "Healthy" if anomaly_tier == "Normal" else ("Warning" if anomaly_tier in ("Monitor", "Suspicious") else "Critical")
+                ),
+                "anomaly_basis": anomaly_info.get("anomaly_basis", ""),
+                "baseline_trusted": bool(anomaly_info.get("baseline_trusted", False)),
+                "deviations": list(anomaly_info.get("deviations") or []),
+                "explanation": anomaly_info.get("explanation", health_detail),
                 "severity": "Critical" if is_critically_immobile else (gemini_severity if gemini_verified else ("Low" if anomaly_tier == "Normal" else ("Medium" if anomaly_tier == "Monitor" else ("High" if anomaly_tier == "Suspicious" else "Critical")))),
                 "gemini_summary": gemini_summary,
                 "gemini_verified": gemini_verified,
@@ -6840,8 +8021,20 @@ def camera_loop():
                 "observed_sec": round(elapsed_obs, 1),
                 "stationary_sec": round(stationary_sec, 1),
                 "bbox": [x1, y1, x2, y2],
-                "paint_color": paint_color_name,
-                "paint_confidence": round(paint_color_conf, 3),
+                "raw_id": int(raw_id),
+                "auto_identity_mode": bool(AUTO_IDENTITY_ENABLED),
+                "identity_id": identity_meta.get("identity_id") if identity_meta else None,
+                "identity_label": identity_meta.get("label") if identity_meta else None,
+                "identity_status": identity_meta.get("identity_status", "confirmed") if identity_meta else "confirmed",
+                "identity_uncertain": bool(is_uncertain_id),
+                "candidate_identity_id": identity_meta.get("candidate_identity_id") if identity_meta else None,
+                "candidate_label": identity_meta.get("candidate_label") if identity_meta else None,
+                "identity_confidence": float(identity_meta.get("confidence", 0.0)) if identity_meta else 0.0,
+                "identity_reliable": bool(identity_meta.get("reliable", False)) if identity_meta else False,
+                # Paint color runs in the background only for consistent ID tracking;
+                # it is intentionally NOT exposed in the live flock status panel.
+                "visual_characteristics": visual_chars,
+                "visual_summary": visual_summary,
                 "reid_source": reid_source,
             }
 
@@ -6858,25 +8051,57 @@ def camera_loop():
                     )
                     det_entry["identity_id"] = monitoring_result.get("identity_id")
                     det_entry["identity_label"] = monitoring_result.get("identity_label")
-                    det_entry["identity_confidence"] = monitoring_result.get("identity_confidence", 0.0)
-                    det_entry["identity_reliable"] = monitoring_result.get("identity_reliable", False)
+                    det_entry["identity_status"] = monitoring_result.get("identity_status", det_entry["identity_status"])
+                    det_entry["identity_uncertain"] = bool(monitoring_result.get("identity_uncertain", det_entry["identity_uncertain"]))
+                    det_entry["identity_confidence"] = monitoring_result.get("identity_confidence", det_entry["identity_confidence"])
+                    det_entry["identity_reliable"] = monitoring_result.get("identity_reliable", det_entry["identity_reliable"])
+                    if monitoring_result.get("visual_characteristics"):
+                        det_entry["visual_characteristics"] = monitoring_result.get("visual_characteristics")
+                        det_entry["visual_summary"] = monitoring_result["visual_characteristics"].get("summary", det_entry["visual_summary"])
+                    det_entry["baseline_status"] = monitoring_result.get("baseline_status", "collecting")
+                    det_entry["baseline_days_collected"] = monitoring_result.get("baseline_days_collected", 0)
+                    det_entry["baseline_required_days"] = monitoring_result.get("baseline_required_days", 1)
+                    det_entry["baseline_anomaly"] = bool(
+                        monitoring_result.get("baseline_anomaly", False) or live_baseline_anomaly
+                    )
+                    det_entry["baseline_summary"] = (
+                        monitoring_result.get("baseline_summary") or live_baseline_summary
+                    )
+                    det_entry["baseline_classification"] = monitoring_result.get(
+                        "baseline_classification", det_entry.get("classification", "Establishing")
+                    )
+                    det_entry["baseline_reliability"] = monitoring_result.get("baseline_reliability", {})
+                    det_entry["baseline_explanation"] = monitoring_result.get("baseline_explanation", "")
                     det_entry["persistent_alert_state"] = monitoring_result.get("alert_state", "Unknown")
                     det_entry["persistent_alert_active"] = monitoring_result.get("alert_active", False)
+                    if det_entry["baseline_anomaly"] and det_entry["anomaly_tier"] in ("Normal", "Monitor"):
+                        det_entry["anomaly_tier"] = "Suspicious"
+                        det_entry["health"] = "Needs Attention"
+                        det_entry["classification"] = "Warning"
+                        if det_entry["baseline_summary"]:
+                            det_entry["health_detail"] = det_entry["baseline_summary"]
+                            det_entry["reason"] = det_entry["baseline_summary"]
+                            det_entry["explanation"] = det_entry["baseline_summary"]
                 except Exception:
                     pass
 
             detection_list.append(det_entry)
 
         flock_count = len(detection_list)
+        feeding_count = sum(1 for d in detection_list if (d.get("behavior") or "").lower() == "eating")
+        drinking_count = sum(1 for d in detection_list if (d.get("behavior") or "").lower() == "drinking")
 
         # Tally flagged birds and maintain cumulative details for the scan session.
         for det in detection_list:
             scan_record(det)
+            if det.get("identity_uncertain"):
+                continue
             cid = det["track_id"]
             if det.get("critical_immobility") and cid not in _critical_immobile_alerted:
                 _critical_immobile_alerted.add(cid)
                 crit_payload = {
                     "chicken_id": cid,
+                    "identity_id": det.get("identity_id") or "",
                     "status": f"CRITICAL IMMOBILE • Chicken #{cid}",
                     "severity": "Critical",
                     "tier": "High Concern",
@@ -6896,18 +8121,25 @@ def camera_loop():
                     daemon=True
                 ).start()
                 print(f"[CRITICAL IMMOBILE] Immediate alert dispatched for Chicken #{cid}!")
-            # Live Alert sync (RRL Gated): Only sync confirmed anomalies to Firebase once the chicken
-            # has passed the baseline observation calibration window (OBSERVATION_WINDOW = 15s)
-            # and is verified or sustained, preventing transient first-frame alerts.
-            if det.get("anomaly_tier") in ["Suspicious", "High Concern"] and det.get("observed_sec", 0.0) >= OBSERVATION_WINDOW:
+            # Live Alert sync: Only sync anomalies to Firebase when backed by an established
+            # multi-day baseline comparison (or when explicit short-term alerts are enabled).
+            has_day_baseline_alert = bool(det.get("baseline_trusted") and det.get("baseline_anomaly"))
+            if ALLOW_LIVE_SHORT_TERM_ALERTS and (det.get("anomaly_tier") in ["Suspicious", "High Concern"] or det.get("baseline_anomaly")) and det.get("observed_sec", 0.0) >= OBSERVATION_WINDOW:
+                should_sync_live_alert = True
+            elif has_day_baseline_alert:
+                should_sync_live_alert = True
+            else:
+                should_sync_live_alert = False
+            if should_sync_live_alert:
                 cid = det["track_id"]
                 live_alert_payload = {
                     "chicken_id": cid,
+                    "identity_id": det.get("identity_id") or "",
                     "status": f"{det['anomaly_tier']} • Chicken #{cid}",
                     "severity": det.get("severity", "Medium"),
                     "tier": det["anomaly_tier"],
                     "anomaly_tier": det["anomaly_tier"],
-                    "reason": det.get("reason") or det.get("behavior", ""),
+                    "reason": det.get("baseline_summary") or det.get("reason") or det.get("behavior", ""),
                     "gemini_summary": det.get("gemini_summary", ""),
                     "anomaly_score": det.get("anomaly_score", 0),
                     "behavior": det.get("behavior", ""),
@@ -6932,9 +8164,11 @@ def camera_loop():
         if _scan_state.get("active"):
             _session_recorder.enqueue(frame)
 
-        # Push identity-keyed persistent alert states to Firebase at most every
-        # few seconds. Runs on a background thread; never blocks the frame path.
+        # Push identity-keyed persistent alert states and chicken profiles/baselines to Firebase.
+        # Both run on background threads; never block the frame path.
         sync_persistent_alerts_to_firebase()
+        if (time.time() - _last_cloud_state_sync) >= CLOUD_STATE_SYNC_SEC:
+            threading.Thread(target=sync_monitoring_state_to_firebase, daemon=True).start()
 
         # Encode only the annotated frame. The clean preview is encoded by the
         # stream publisher at camera FPS, so detection no longer pays for two
@@ -6946,7 +8180,7 @@ def camera_loop():
             pass
         _, jpeg = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 70])
 
-        with frame_lock:
+        with frame_cond:
             latest_jpeg_bytes = jpeg.tobytes()
             latest_status.update({
                 "active": True,
@@ -6965,6 +8199,8 @@ def camera_loop():
                 "warning_count": warning_count,
                 "unhealthy_count": unhealthy_count,
                 "isolated_count": isolated_count,
+                "feeding_count": feeding_count,
+                "drinking_count": drinking_count,
                 "health_index": health_index,
                 "track_count": flock_count,
                 "sensor_connected": (time.time() - latest_sensor_data.get("last_updated", 0) < 30.0) and (latest_sensor_data.get("temperature") is not None),
@@ -6977,6 +8213,7 @@ def camera_loop():
                 "detections": detection_list,
                 "alerts": gemini_escalator.get_active_alerts()
             })
+            frame_cond.notify_all()
 
     if veto_thread is not None:
         veto_stop.set()
@@ -7152,6 +8389,8 @@ def main():
             print(f"[Firebase] Live alert owner: {initial_owner}")
         else:
             print("[Firebase] No alert owner published yet; using legacy global nodes.")
+        restore_monitoring_state_from_firebase()
+        restore_zones_from_firebase()
     except Exception:
         pass
 
@@ -7244,6 +8483,17 @@ def main():
                                 print(f"[AI CAMERA] Active monitoring camera switched to index {c_idx} via Firebase.")
                                 if active_cam.switch_camera(c_idx):
                                     reset_all_tracking_state()
+                except Exception:
+                    pass
+
+                # Sync Feeder & Waterer ROI zones from Firebase so remote changes take effect automatically
+                try:
+                    z_resp = _r.get(f"{FIREBASE_DATABASE_URL}/system_control/roi_zones.json", timeout=3)
+                    if z_resp.status_code == 200:
+                        z_remote = z_resp.json()
+                        if isinstance(z_remote, dict):
+                            from pipeline.zones import apply_zones_state
+                            apply_zones_state(z_remote)
                 except Exception:
                     pass
 

@@ -44,11 +44,12 @@ class MonitoringServiceTests(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
-    def service(self):
+    def service(self, **kwargs):
         return MonitoringService(
             self.tmp,
             sample_interval_sec=2.0,
             appearance_sample_sec=0.5,
+            **kwargs,
         )
 
     def test_identity_survives_display_id_change(self):
@@ -145,6 +146,154 @@ class MonitoringServiceTests(unittest.TestCase):
         self.assertTrue(service.should_sample_appearance(1, timestamp=100.0))
         self.assertFalse(service.should_sample_appearance(1, timestamp=100.2))
         self.assertTrue(service.should_sample_appearance(1, timestamp=100.5))
+
+    def test_baseline_anomaly_is_daily_not_live(self):
+        service = self.service(baseline_min_day_sec=40.0)
+        # Establish a trusted 5-day baseline for this bird.
+        for day in range(1, 6):
+            record = {
+                "day_key": f"batch_1:day_{day}",
+                "date_key": f"2026-12-{day:02d}",
+                "batch_id": "batch_1",
+                "day_number": day,
+                "ended_at": 500.0 + day * 86400,
+                "scan_duration_sec": 4 * 3600.0,
+                "identity_reliable": True,
+                "coverage": 0.6,
+                "coverage_valid": True,
+                "day_status": "Healthy",
+                "sample_count": 100,
+                "active_pct": 65.0,
+                "avg_motion": 2.0,
+                "isolation_pct": 2.0,
+                "inactivity_pct": 25.0,
+                "behavior_pct": {"walk": 40.0, "peck": 25.0, "stand": 20.0, "rest": 15.0, "recumbent": 0.0},
+            }
+            service.baselines.add_day("chicken_0001", record)
+        self.assertTrue(service.baselines.get("chicken_0001")["trusted"])
+
+        # Live samples show a resting bird for ~40 seconds. This must NOT be
+        # turned into a baseline anomaly from a few minutes of data.
+        service.start_scan("batch_1", 6, 4, timestamp=200000.0, date_key="2026-12-06")
+        for index in range(20):
+            result = service.observe_identity(
+                "chicken_0001",
+                behavior="rest",
+                motion=0.1,
+                is_isolated=False,
+                anomaly_score=5,
+                anomaly_tier="Normal",
+                timestamp=200000.0 + index * 2.0,
+            )
+            self.assertFalse(result["baseline_anomaly"])
+
+        # The completed monitoring day is what gets compared to the baseline.
+        finished = service.finish_scan(timestamp=200040.0)
+        record = finished["day"]["identities"]["chicken_0001"]
+        self.assertTrue(record["baseline_anomaly"])
+        self.assertEqual(record["baseline_comparison"]["verdict"], "Needs Attention")
+        self.assertEqual(record["day_status"], "Needs Attention")
+        # Anomalous days must never become the new normal.
+        self.assertEqual(service.baselines.get("chicken_0001")["clean_days"], 5)
+
+    def test_fresh_detection_does_not_inherit_previous_day_anomaly(self):
+        service = self.service()
+        # Build a trusted 5-day baseline.
+        for day in range(1, 6):
+            service.baselines.add_day(
+                "chicken_0001",
+                {
+                    "day_key": f"batch_1:day_{day}",
+                    "date_key": f"2026-12-{day:02d}",
+                    "batch_id": "batch_1",
+                    "day_number": day,
+                    "ended_at": 500.0 + day * 86400,
+                    "scan_duration_sec": 4 * 3600.0,
+                    "identity_reliable": True,
+                    "coverage": 0.6,
+                    "coverage_valid": True,
+                    "day_status": "Healthy",
+                    "sample_count": 100,
+                    "active_pct": 65.0,
+                    "avg_motion": 2.0,
+                    "isolation_pct": 2.0,
+                    "inactivity_pct": 25.0,
+                    "behavior_pct": {"walk": 40.0, "peck": 25.0, "stand": 20.0, "rest": 15.0, "recumbent": 0.0},
+                },
+            )
+        self.assertTrue(service.baselines.get("chicken_0001")["trusted"])
+
+        # A previous completed day was anomalous. That historical verdict must
+        # not turn every subsequent live detection into an inspection.
+        service.baselines.add_day(
+            "chicken_0001",
+            {
+                "day_key": "batch_1:day_6",
+                "date_key": "2026-12-06",
+                "batch_id": "batch_1",
+                "day_number": 6,
+                "ended_at": 500.0 + 6 * 86400,
+                "scan_duration_sec": 4 * 3600.0,
+                "identity_reliable": True,
+                "coverage": 0.6,
+                "coverage_valid": True,
+                "day_status": "Needs Attention",
+                "sample_count": 100,
+                "active_pct": 5.0,
+                "avg_motion": 0.2,
+                "behavior_pct": {"walk": 5.0, "peck": 0.0, "stand": 20.0, "rest": 75.0, "recumbent": 0.0},
+                "baseline_comparison": {
+                    "ready": True,
+                    "verdict": "Needs Attention",
+                    "classification": "Critical",
+                    "summary": "Historical day-level deviation.",
+                },
+            },
+        )
+        self.assertEqual(
+            service.baselines.get("chicken_0001")["last_day_comparison"]["verdict"],
+            "Needs Attention",
+        )
+
+        service.start_scan("batch_1", 7, 4, timestamp=700000.0, date_key="2026-12-07")
+        result = service.observe_identity(
+            "chicken_0001",
+            behavior="rest",
+            motion=0.1,
+            is_isolated=False,
+            anomaly_score=5,
+            anomaly_tier="Normal",
+            timestamp=700001.0,
+        )
+        self.assertFalse(result["baseline_anomaly"])
+        self.assertEqual(result["baseline_summary"], "")
+        self.assertNotEqual(result["baseline_classification"], "Critical")
+
+    def test_short_scan_is_not_a_baseline_day(self):
+        # Scans shorter than min_day_sec (e.g. 20s) are recorded as incomplete history
+        # and do not count as a learned baseline day.
+        service = self.service()
+        service.start_scan("batch_1", 1, 4, timestamp=1000.0)
+        service.observe_identity(
+            "chicken_0001",
+            behavior="walk",
+            motion=2.0,
+            is_isolated=False,
+            anomaly_score=5,
+            anomaly_tier="Normal",
+            timestamp=1000.1,
+        )
+        result = service.finish_scan(timestamp=1020.0)
+        record = result["day"]["identities"]["chicken_0001"]
+        self.assertEqual(record["day_status"], "Insufficient Data")
+        self.assertFalse(record["baseline_anomaly"])
+        self.assertEqual(record["baseline_comparison"]["reason"], "monitoring_day_incomplete")
+        baseline = service.baselines.get("chicken_0001")
+        self.assertEqual(baseline["clean_days"], 0)
+        self.assertFalse(baseline["trusted"])
+        self.assertEqual(len(baseline["incomplete_days"]), 1)
+        # Short sessions must not appear as baseline days in combined reports.
+        self.assertEqual(service.get_combined_summaries().get("chicken_0001"), [])
 
     def test_multiple_sessions_same_day_accumulate_without_overwriting(self):
         service = self.service()

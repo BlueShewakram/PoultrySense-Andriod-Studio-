@@ -706,13 +706,16 @@ class ProfileFragment : Fragment() {
 
             // 3. Turning on: wait for the PC watcher to launch the server and
             //    for the HTTP endpoint to become reachable. Model loading can
-            //    take a while, so allow up to 60 seconds.
+            //    take a while, so allow up to 60 seconds. If the saved LAN IP
+            //    is stale (e.g. DHCP reassigned), also poll Firebase for the
+            //    IP the watcher just published.
             if (turnOn && !directCallSucceeded) {
                 withContext(Dispatchers.Main) {
                     if (_binding != null) {
                         binding.tvAiServerPowerStatus.text = "Waiting for PC to start AI server..."
                     }
                 }
+                var firebaseIp: String? = null
                 for (attempt in 1..60) {
                     delay(1000)
                     try {
@@ -725,6 +728,33 @@ class ProfileFragment : Fragment() {
                         }
                         pingResp.close()
                     } catch (_: Exception) { }
+
+                    // Every 10 seconds, refresh the server IP from Firebase
+                    // so a changed LAN IP doesn't prevent discovery.
+                    if (attempt % 10 == 0 && firebaseIp == null) {
+                        try {
+                            val snapshot = FirebaseConfig.database()
+                                .getReference("system_control")
+                                .child("ai_server_ip")
+                                .get()
+                                .await()
+                            if (snapshot.exists()) {
+                                when (val v = snapshot.value) {
+                                    is String -> {
+                                        firebaseIp = v.trim().takeIf { it.isNotBlank() }
+                                    }
+                                    is Map<*, *> -> {
+                                        firebaseIp = ((v["lan_ip"] as? String) ?: (v["ip"] as? String))
+                                            ?.trim()
+                                            ?.takeIf { it.isNotBlank() }
+                                    }
+                                }
+                                firebaseIp?.let { ip ->
+                                    ServerPreferences.saveIp(ctx, ip, isRemoteOverride = false)
+                                }
+                            }
+                        } catch (_: Exception) { }
+                    }
                 }
             }
 

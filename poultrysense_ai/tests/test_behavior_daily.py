@@ -79,6 +79,70 @@ class DailyBehaviorTests(unittest.TestCase):
         day = restored.finish_day(ended_at=1005.0)
         self.assertEqual(day["identities"]["chicken_0001"]["sample_count"], 2)
 
+    def test_temporal_behavior_filter_detects_lying_and_never_emits_recumbent(self):
+        import poultrysense_ai as ps
+
+        flt = ps.TemporalBehaviorFilter(window_sec=2.0)
+        t0 = 1000.0
+        # Bird lies down horizontally (aspect=1.22, stationary >= 2.0s) -> must classify as 'rest', never 'recumbent'
+        state = "stand"
+        for i in range(6):
+            state = flt.update(
+                raw_beh="stand",
+                speed=1.0,
+                aspect_ratio=1.22,
+                stationary_sec=2.5 + i * 0.4,
+                curr_time=t0 + i * 0.4,
+                motion=0.3,
+                top_y=120.0,
+                cy=150.0,
+                cx=200.0,
+                box_h=70.0,
+            )
+        self.assertEqual(state, "rest")
+
+        # Even prolonged lying down (30s, aspect=1.40) must remain 'rest' (recumbent removed)
+        state = flt.update(
+            raw_beh="stand",
+            speed=0.2,
+            aspect_ratio=1.40,
+            stationary_sec=35.0,
+            curr_time=t0 + 10.0,
+            motion=0.1,
+            top_y=125.0,
+            cy=155.0,
+            cx=200.0,
+            box_h=65.0,
+        )
+        self.assertEqual(state, "rest")
+        self.assertNotEqual(state, "recumbent")
+
+        # Front/top-down compact angle (aspect=1.0) calmly stationary >= 4.5s -> 'rest'
+        flt2 = ps.TemporalBehaviorFilter(window_sec=2.0)
+        state2 = "stand"
+        for i in range(6):
+            state2 = flt2.update(
+                raw_beh="stand",
+                speed=0.8,
+                aspect_ratio=1.0,
+                stationary_sec=4.5 + i * 0.4,
+                curr_time=t0 + i * 0.4,
+                motion=0.4,
+                top_y=100.0,
+                cy=140.0,
+                cx=200.0,
+                box_h=80.0,
+            )
+        self.assertEqual(state2, "rest")
+
+    def test_daily_aggregator_folds_recumbent_into_rest(self):
+        self.sample(1000.0, "recumbent", motion=0.1)
+        self.sample(1002.0, "resting", motion=0.2)
+        day = self.aggregator.finish_day(ended_at=1006.0)
+        rec = day["identities"]["chicken_0001"]
+        self.assertEqual(rec["behavior_pct"]["rest"], 100.0)
+        self.assertEqual(rec["behavior_pct"]["recumbent"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

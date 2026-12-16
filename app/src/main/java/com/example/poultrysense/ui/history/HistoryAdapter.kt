@@ -115,7 +115,12 @@ class HistoryAdapter(
                 progressDayTarget.progress = recordedMins.coerceIn(0, targetMins)
 
                 val birdSummary = "${day.totalFlockObserved} birds (${day.healthyCount} normal, ${day.flaggedCount} flagged) • Health ${day.healthIndex}"
-                tvDayBaseline.text = birdSummary
+                val dayZoneLine = day.aggregatedBaseline?.takeIf { it.sampleCount > 0 }?.let { b ->
+                    val feedDur = MonitoringCalendar.formatDurationCompact(b.feedingDurationSec)
+                    val drinkDur = MonitoringCalendar.formatDurationCompact(b.drinkingDurationSec)
+                    "\nEating ${b.eatingPct}% (${b.feedingEvents}x, $feedDur) • Drinking ${b.drinkingPct}% (${b.drinkingEvents}x, $drinkDur)"
+                } ?: ""
+                tvDayBaseline.text = "$birdSummary$dayZoneLine"
 
                 val flagged = day.uniqueChickenDetails
                     .filter { detail ->
@@ -233,36 +238,17 @@ class HistoryAdapter(
         val b = session.dayBaseline
         val birdsPart = "${session.totalFlock} birds (${session.healthyCount} normal, ${session.illCount} flagged) • Health ${session.healthIndex}"
         tvSessionDetails.text = if (b != null && b.sampleCount > 0) {
-            "$birdsPart\nWalk ${b.walkPct}% • Peck ${b.peckPct}% • Rest ${b.restPct}% • Stand ${b.standPct}%"
+            val feedDur = MonitoringCalendar.formatDurationCompact(b.feedingDurationSec)
+            val drinkDur = MonitoringCalendar.formatDurationCompact(b.drinkingDurationSec)
+            "$birdsPart\nWalk ${b.walkPct}% • Peck ${b.peckPct}% • Rest ${b.restPct}% • Stand ${b.standPct}%" +
+                "\nEating ${b.eatingPct}% (${b.feedingEvents}x, $feedDur) • Drinking ${b.drinkingPct}% (${b.drinkingEvents}x, $drinkDur)"
         } else {
             birdsPart
         }
 
-        val rawVidUrl = session.videoUrl.ifBlank {
-            if (session.videoPath.isNotBlank()) "/recordings/${session.videoPath}" else ""
-        }
-        if (rawVidUrl.isNotBlank()) {
-            tvSessionVideoLink.visibility = View.VISIBLE
-            tvSessionVideoLink.setOnClickListener {
-                val fullUrl = if (rawVidUrl.startsWith("http")) {
-                    rawVidUrl
-                } else {
-                    val base = ServerPreferences.getBaseUrl(ctx).trimEnd('/')
-                    "$base$rawVidUrl"
-                }
-                try {
-                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(fullUrl)))
-                } catch (_: Exception) {
-                    Toast.makeText(
-                        ctx,
-                        "Cannot open video right now. Make sure your AI Hub PC is online on the same Wi-Fi.",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-            }
-        } else {
-            tvSessionVideoLink.visibility = View.GONE
-        }
+        // Hidden: View Recorded Video is intentionally disabled per user request.
+        tvSessionVideoLink.visibility = View.GONE
+        tvSessionVideoLink.setOnClickListener(null)
     }
 
     private fun applyVerdictBadge(
@@ -302,7 +288,10 @@ class HistoryAdapter(
         val summary = batch.combinedSummary
         val totalRecordedLabel = MonitoringCalendar.formatDuration(summary.totalRecordedSec)
         val avgText = summary.avgBaseline?.takeIf { it.sampleCount > 0 }?.let { b ->
-            "\nOverall Avg: Walk ${b.walkPct}% • Peck ${b.peckPct}% • Rest ${b.restPct}% • Stand ${b.standPct}%"
+            val feedDur = MonitoringCalendar.formatDurationCompact(b.feedingDurationSec)
+            val drinkDur = MonitoringCalendar.formatDurationCompact(b.drinkingDurationSec)
+            "\nOverall Avg: Walk ${b.walkPct}% • Peck ${b.peckPct}% • Rest ${b.restPct}% • Stand ${b.standPct}%" +
+                "\nEating ${b.eatingPct}% (${b.feedingEvents}x, $feedDur) • Drinking ${b.drinkingPct}% (${b.drinkingEvents}x, $drinkDur)"
         } ?: ""
 
         holder.binding.tvBatchConclusionTitle.text = summary.title

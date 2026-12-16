@@ -15,6 +15,12 @@ for /f "tokens=5" %%a in ('netstat -ano ^| findstr ":5000" ^| findstr "LISTENING
     echo [OK] Terminated AI server process PID %%a
 )
 
+REM Close the console window running start_ai_server.bat
+for /f "tokens=2 delims=," %%a in ('tasklist /FI "WINDOWTITLE eq PoultrySense AI Vision Server" /FO CSV ^| findstr /V /C:"PID"') do (
+    taskkill /PID %%a /F >nul 2>&1
+    echo [OK] Closed terminal window PID %%a
+)
+
 if "%FOUND%"=="0" (
     echo [INFO] No running AI server was found on port 5000.
 ) else (

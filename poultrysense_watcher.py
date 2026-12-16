@@ -239,7 +239,8 @@ def main():
                                 requests.get(f"http://127.0.0.1:{PORT}/server/resume", timeout=2)
                             except Exception:
                                 pass
-                    elif now >= launch_grace_until:
+                    elif now >= launch_grace_until or last_state == "off":
+                        # Allow immediate restart when toggling OFF→ON.
                         # Throttle repeated attempts, but retry if a launch failed.
                         if now - last_launch_attempt > 10.0:
                             last_launch_attempt = now

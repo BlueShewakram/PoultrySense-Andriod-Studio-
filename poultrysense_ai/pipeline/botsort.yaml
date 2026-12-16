@@ -11,8 +11,8 @@ track_buffer: 120
 match_thresh: 0.65
 fuse_score: true
 
-# BoT-SORT specifics
-gmc_method: sparseOptFlow
+# BoT-SORT specifics (stationary coop camera; disable optical-flow GMC to save ~7ms/frame CPU)
+gmc_method: None
 
 # Tracker-level ReID stays OFF deliberately. `model: auto` consumes the
 # detector's backbone features, which are not exposed reliably through the

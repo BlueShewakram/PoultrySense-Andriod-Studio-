@@ -48,6 +48,7 @@ class DetectionOverlayView @JvmOverloads constructor(
         var targetRect: RectF,
         var label: String,
         var color: Int,
+        var idMarkerColor: Int,
         var currentAlpha: Float = 0f,
         var targetAlpha: Float = 1f,
         var isAlive: Boolean = true,
@@ -79,6 +80,10 @@ class DetectionOverlayView @JvmOverloads constructor(
     private val labelBackgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = Color.argb(180, 15, 23, 42)
+    }
+
+    private val idDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
     }
 
     fun setDetections(items: List<DetectionItem>?, frameWidth: Int, frameHeight: Int) {
@@ -116,18 +121,32 @@ class DetectionOverlayView @JvmOverloads constructor(
             val isHighConcern = tier.equals("High Concern", ignoreCase = true)
             val isSuspicious = tier.equals("Suspicious", ignoreCase = true)
             val isMonitor = tier.equals("Monitor", ignoreCase = true)
-            val isRecumbent = item.behavior?.equals("recumbent", ignoreCase = true) == true
             val behaviorLower = item.behavior?.lowercase(java.util.Locale.getDefault()).orEmpty()
             val isWalking = behaviorLower == "walk" || ((item.motion ?: 0.0) >= 2.0 && (item.stationarySec ?: 0.0) < 3.0)
             val isPecking = behaviorLower == "peck"
-            val isResting = behaviorLower in listOf("rest", "resting", "sleep", "sleeping")
-            val isStanding = behaviorLower == "stand" || (!isWalking && !isPecking && !isResting && !isRecumbent)
-            val isActivelyMoving = isWalking || isPecking || (item.motion ?: 0.0) >= 1.5
+            val isEating = behaviorLower == "eating"
+            val isDrinking = behaviorLower == "drinking"
+            val isResting = behaviorLower in listOf("rest", "resting", "sleep", "sleeping", "sit", "sitting", "recumbent")
+            val isStanding = behaviorLower == "stand" || (!isWalking && !isPecking && !isEating && !isDrinking && !isResting)
+            val isActivelyMoving = isWalking || isPecking || isEating || isDrinking || (item.motion ?: 0.0) >= 1.5
 
-            val paintLabel = item.paintColor?.takeIf { it.isNotBlank() }?.uppercase(java.util.Locale.getDefault())
+            val isUncertain = item.identityUncertain == true
+            val idMarkerColor = if (isUncertain) {
+                Color.parseColor("#F59E0B")
+            } else {
+                try {
+                    item.assignedColorHex?.takeIf { it.isNotBlank() }?.let { Color.parseColor(it) }
+                        ?: Color.parseColor("#00E676")
+                } catch (_: Exception) {
+                    Color.parseColor("#00E676")
+                }
+            }
             val label = buildString {
-                if (trackId > 0) append('#').append(trackId) else append("CHICKEN")
-                if (paintLabel != null) append(' ').append(paintLabel)
+                when {
+                    isUncertain -> append("? CONFIRMING")
+                    trackId > 0 -> append('#').append(trackId)
+                    else -> append("CHICKEN")
+                }
                 when {
                     // Authoritative Gemini clinical diagnosis
                     isGemini && isHighConcern -> append(" CRITICAL ALERT \u2713")
@@ -135,10 +154,11 @@ class DetectionOverlayView @JvmOverloads constructor(
                     isGemini && isMonitor -> append(" WATCH \u2713")
                     isGemini -> {
                         val beh = when {
+                            isEating -> "EATING"
+                            isDrinking -> "DRINKING"
                             isWalking -> "WALK"
                             isPecking -> "PECK"
-                            isResting -> "REST"
-                            isRecumbent -> "RECUMBENT"
+                            isResting -> "RESTING"
                             else -> "STAND"
                         }
                         append(' ').append(beh).append(" \u2713")
@@ -146,10 +166,11 @@ class DetectionOverlayView @JvmOverloads constructor(
                     // Local Heuristics
                     // 1. High Concern -> Evaluating (prior to Gemini)
                     isHighConcern -> append(" EVALUATING...")
-                    // 2. Recumbent -> Recumbent
-                    isRecumbent -> append(" RECUMBENT")
-                    // 3. Resting / Sleep (eyes closed, calm on litter, non-locomoting)
-                    isResting && !isActivelyMoving -> append(" REST")
+                    // 2. Feeder / Waterer zone activity
+                    isEating -> append(" EATING")
+                    isDrinking -> append(" DRINKING")
+                    // 3. Resting / lying down calmly
+                    isResting -> append(" RESTING")
                     // 4. Actively walking / locomotion
                     isWalking -> append(" WALK")
                     // 5. Feeding / Pecking ground
@@ -160,13 +181,18 @@ class DetectionOverlayView @JvmOverloads constructor(
                     else -> append(" STAND")
                 }
             }
-            val color = colorForDetection(tier, isGemini, isRecumbent, isActivelyMoving || isStanding || isResting)
+            val color = if (isUncertain) {
+                Color.parseColor("#F59E0B")
+            } else {
+                colorForDetection(tier, isGemini, false, isActivelyMoving || isStanding || isResting, idMarkerColor)
+            }
 
             val existing = activeTracks[key]
             if (existing != null) {
                 existing.targetRect.set(newTarget)
                 existing.label = label
                 existing.color = color
+                existing.idMarkerColor = idMarkerColor
                 existing.targetAlpha = 1f
                 existing.isAlive = true
                 existing.lastSeenMs = now
@@ -206,6 +232,7 @@ class DetectionOverlayView @JvmOverloads constructor(
                     targetRect = RectF(newTarget),
                     label = label,
                     color = color,
+                    idMarkerColor = idMarkerColor,
                     currentAlpha = 1f,
                     targetAlpha = 1f,
                     isAlive = true,
@@ -232,7 +259,8 @@ class DetectionOverlayView @JvmOverloads constructor(
         tier: String,
         isGeminiVerified: Boolean,
         isRecumbent: Boolean,
-        isHealthyActivity: Boolean
+        isHealthyActivity: Boolean,
+        normalIdColor: Int
     ): Int = when {
         // Red ONLY when confirmed as High Concern / Critical by Gemini!
         isGeminiVerified && tier.equals("High Concern", ignoreCase = true) -> Color.parseColor("#FF4646")
@@ -240,11 +268,11 @@ class DetectionOverlayView @JvmOverloads constructor(
         isGeminiVerified && tier.equals("Suspicious", ignoreCase = true) -> Color.parseColor("#FF8C00")
         isRecumbent -> Color.parseColor("#FF8C00")
         tier.equals("High Concern", ignoreCase = true) -> Color.parseColor("#FF8C00")
-        // Normal healthy activities (Walking, Standing, Resting, Pecking) are ALWAYS vibrant green!
-        isHealthyActivity && (tier.equals("Normal", ignoreCase = true) || !isGeminiVerified && !tier.equals("Suspicious", ignoreCase = true) && !tier.equals("Monitor", ignoreCase = true)) -> Color.parseColor("#00E676")
+        // Normal healthy activities use the bird's automatically assigned identification color
+        isHealthyActivity && (tier.equals("Normal", ignoreCase = true) || !isGeminiVerified && !tier.equals("Suspicious", ignoreCase = true) && !tier.equals("Monitor", ignoreCase = true)) -> normalIdColor
         // Extended stationary observation: Cyan/Blue for WATCH
         tier.equals("Monitor", ignoreCase = true) || tier.equals("Suspicious", ignoreCase = true) -> Color.parseColor("#00D7FF")
-        else -> Color.parseColor("#00E676")
+        else -> normalIdColor
     }
 
     private fun lerp(current: Float, target: Float, factor: Float): Float {
@@ -309,25 +337,33 @@ class DetectionOverlayView @JvmOverloads constructor(
             boxPaint.alpha = alphaInt
             canvas.drawRoundRect(mapped, 6f * density, 6f * density, boxPaint)
 
-            // 2. Measure & draw label banner
+            // 2. Measure & draw label banner with auto-assigned identification color dot
             textPaint.alpha = alphaInt
             val textWidth = textPaint.measureText(track.label)
             val padding = 6f * density
+            val dotRadius = 4f * density
+            val dotReserve = dotRadius * 2f + 5f * density
             val labelHeight = textPaint.textSize + padding
             val labelLeft = mapped.left.coerceAtLeast(0f)
             val labelTop = (mapped.top - labelHeight).coerceAtLeast(0f)
-            val labelRight = (labelLeft + textWidth + padding * 2).coerceAtMost(width.toFloat())
+            val labelRight = (labelLeft + textWidth + dotReserve + padding * 2).coerceAtMost(width.toFloat())
             val labelBottom = (labelTop + labelHeight).coerceAtMost(height.toFloat())
 
-            labelBackgroundPaint.alpha = (track.currentAlpha.coerceIn(0f, 1f) * 180).toInt()
+            labelBackgroundPaint.alpha = (track.currentAlpha.coerceIn(0f, 1f) * 185).toInt()
             canvas.drawRoundRect(
                 RectF(labelLeft, labelTop, labelRight, labelBottom),
                 6f * density, 6f * density, labelBackgroundPaint
             )
 
+            idDotPaint.color = track.idMarkerColor
+            idDotPaint.alpha = alphaInt
+            val dotCx = labelLeft + padding + dotRadius
+            val dotCy = (labelTop + labelBottom) / 2f
+            canvas.drawCircle(dotCx, dotCy, dotRadius, idDotPaint)
+
             canvas.drawText(
                 track.label,
-                labelLeft + padding,
+                labelLeft + padding + dotReserve,
                 labelBottom - padding,
                 textPaint
             )

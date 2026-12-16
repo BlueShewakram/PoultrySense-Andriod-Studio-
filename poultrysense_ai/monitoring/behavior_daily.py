@@ -16,6 +16,8 @@ from typing import Optional
 from .storage import clamp
 
 BEHAVIOR_KEYS = ("walk", "peck", "stand", "rest", "recumbent")
+EATING_BEHAVIORS = frozenset({"eating", "eat", "feed", "feeding"})
+DRINKING_BEHAVIORS = frozenset({"drinking", "drink"})
 ABNORMAL_TIERS = ("Suspicious", "High Concern")
 
 
@@ -39,11 +41,13 @@ class DailyBehaviorAggregator:
         *,
         started_at: Optional[float] = None,
         duration_hours: float = 4.0,
+        date_key: str = "",
     ) -> dict:
         with self._lock:
             self._day = {
                 "batch_id": str(batch_id or "batch_default"),
                 "day_number": int(day_number or 1),
+                "date_key": str(date_key or ""),
                 "started_at": float(started_at if started_at is not None else time.time()),
                 "duration_hours": float(duration_hours or 4.0),
                 "identities": {},
@@ -106,11 +110,27 @@ class DailyBehaviorAggregator:
                     "observed_sec": 0.0,
                     "sample_count": 0,
                     "behavior_counts": {key: 0 for key in BEHAVIOR_KEYS},
+                    "eating_samples": 0,
+                    "drinking_samples": 0,
+                    "eating_duration_sec": 0.0,
+                    "drinking_duration_sec": 0.0,
+                    "eating_events": 0,
+                    "drinking_events": 0,
+                    "in_eating_bout": False,
+                    "in_drinking_bout": False,
                     "motion_sum": 0.0,
                     "isolation_samples": 0,
+                    "isolation_duration_sec": 0.0,
+                    "inactivity_samples": 0,
+                    "inactivity_duration_sec": 0.0,
+                    "inactivity_periods_count": 0,
+                    "current_inactivity_sec": 0.0,
+                    "max_inactivity_sec": 0.0,
+                    "in_inactivity_bout": False,
                     "tier_counts": {"Normal": 0, "Monitor": 0, "Suspicious": 0, "High Concern": 0},
                     "anomaly_duration_sec": 0.0,
                     "monitor_duration_sec": 0.0,
+                    "baseline_anomaly": False,
                     "identity_confidence": float(identity_confidence),
                     "identity_reliable": bool(identity_reliable),
                     "last_tier": "Normal",
@@ -131,18 +151,58 @@ class DailyBehaviorAggregator:
                 delta = min(delta, self.sample_interval_sec * 2.5)
             delta = max(0.0, float(delta))
 
-            behavior = (behavior or "stand").lower()
-            if behavior not in BEHAVIOR_KEYS:
+            raw_behavior = (behavior or "stand").strip().lower()
+            is_eating = raw_behavior in EATING_BEHAVIORS
+            is_drinking = raw_behavior in DRINKING_BEHAVIORS
+            if is_eating or is_drinking:
+                behavior = "peck"
+            elif raw_behavior in ("resting", "sleep", "sleeping", "sit", "sitting", "recumbent"):
+                behavior = "rest"
+            elif raw_behavior not in BEHAVIOR_KEYS:
                 behavior = "stand"
+            else:
+                behavior = raw_behavior
             tier = anomaly_tier if anomaly_tier in record["tier_counts"] else "Normal"
 
             record["last_sample_at"] = timestamp
             record["observed_sec"] = float(record["observed_sec"]) + delta
             record["sample_count"] = int(record["sample_count"]) + 1
             record["behavior_counts"][behavior] += 1
-            record["motion_sum"] = float(record["motion_sum"]) + float(motion or 0.0)
+            if is_eating:
+                record["eating_samples"] = int(record.get("eating_samples", 0)) + 1
+                record["eating_duration_sec"] = float(record.get("eating_duration_sec", 0.0)) + delta
+                if not record.get("in_eating_bout", False):
+                    record["in_eating_bout"] = True
+                    record["eating_events"] = int(record.get("eating_events", 0)) + 1
+            else:
+                record["in_eating_bout"] = False
+            if is_drinking:
+                record["drinking_samples"] = int(record.get("drinking_samples", 0)) + 1
+                record["drinking_duration_sec"] = float(record.get("drinking_duration_sec", 0.0)) + delta
+                if not record.get("in_drinking_bout", False):
+                    record["in_drinking_bout"] = True
+                    record["drinking_events"] = int(record.get("drinking_events", 0)) + 1
+            else:
+                record["in_drinking_bout"] = False
+            motion_val = float(motion or 0.0)
+            record["motion_sum"] = float(record["motion_sum"]) + motion_val
             if is_isolated:
                 record["isolation_samples"] = int(record["isolation_samples"]) + 1
+                record["isolation_duration_sec"] = float(record.get("isolation_duration_sec", 0.0)) + delta
+            is_inactive = (motion_val < 1.6) or (behavior in ("rest", "recumbent"))
+            if is_inactive:
+                record["inactivity_samples"] = int(record.get("inactivity_samples", 0)) + 1
+                record["inactivity_duration_sec"] = float(record.get("inactivity_duration_sec", 0.0)) + delta
+                cur_inact = float(record.get("current_inactivity_sec", 0.0)) + delta
+                record["current_inactivity_sec"] = cur_inact
+                if cur_inact > float(record.get("max_inactivity_sec", 0.0)):
+                    record["max_inactivity_sec"] = cur_inact
+                if not record.get("in_inactivity_bout", False):
+                    record["in_inactivity_bout"] = True
+                    record["inactivity_periods_count"] = int(record.get("inactivity_periods_count", 0)) + 1
+            else:
+                record["current_inactivity_sec"] = 0.0
+                record["in_inactivity_bout"] = False
             record["tier_counts"][tier] += 1
             if tier in ABNORMAL_TIERS:
                 record["anomaly_duration_sec"] = float(record["anomaly_duration_sec"]) + delta
@@ -199,12 +259,33 @@ class DailyBehaviorAggregator:
                     "coverage_valid": coverage >= self.min_coverage,
                     "sample_count": sample_count,
                     "behavior_pct": behavior_pct,
+                    "eating_samples": int(record.get("eating_samples", 0)),
+                    "drinking_samples": int(record.get("drinking_samples", 0)),
+                    "eating_pct": round(
+                        (int(record.get("eating_samples", 0)) / sample_count) * 100.0, 1
+                    ) if sample_count else 0.0,
+                    "drinking_pct": round(
+                        (int(record.get("drinking_samples", 0)) / sample_count) * 100.0, 1
+                    ) if sample_count else 0.0,
+                    "eating_duration_sec": round(float(record.get("eating_duration_sec", 0.0)), 1),
+                    "drinking_duration_sec": round(float(record.get("drinking_duration_sec", 0.0)), 1),
+                    "eating_events": int(record.get("eating_events", 0)),
+                    "drinking_events": int(record.get("drinking_events", 0)),
                     "active_pct": round(behavior_pct.get("walk", 0.0) + behavior_pct.get("peck", 0.0), 1),
+                    "rest_lying_pct": round(behavior_pct.get("rest", 0.0) + behavior_pct.get("recumbent", 0.0), 1),
                     "avg_motion": round(float(record["motion_sum"]) / sample_count, 2) if sample_count else 0.0,
                     "isolation_pct": round(
                         (int(record["isolation_samples"]) / sample_count) * 100.0, 1
                     ) if sample_count else 0.0,
                     "anomaly_counts": dict(record["tier_counts"]),
+                    "isolation_duration_sec": round(float(record.get("isolation_duration_sec", 0.0)), 1),
+                    "inactivity_pct": round(
+                        (int(record.get("inactivity_samples", 0)) / sample_count) * 100.0, 1
+                    ) if sample_count else 0.0,
+                    "inactivity_duration_sec": round(float(record.get("inactivity_duration_sec", 0.0)), 1),
+                    "inactivity_periods_count": int(record.get("inactivity_periods_count", 0)),
+                    "max_inactivity_sec": round(float(record.get("max_inactivity_sec", 0.0)), 1),
+                    "baseline_anomaly": bool(record.get("baseline_anomaly", False)),
                     "anomaly_duration_sec": round(float(record["anomaly_duration_sec"]), 1),
                     "monitor_duration_sec": round(float(record["monitor_duration_sec"]), 1),
                     "identity_confidence": round(float(record["identity_confidence"]), 3),
@@ -215,6 +296,7 @@ class DailyBehaviorAggregator:
 
             result = {
                 "day_key": f"{day['batch_id']}:day_{int(day['day_number'])}",
+                "date_key": day.get("date_key", ""),
                 "batch_id": day["batch_id"],
                 "day_number": int(day["day_number"]),
                 "started_at": round(float(day["started_at"]), 3),

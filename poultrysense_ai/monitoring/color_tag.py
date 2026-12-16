@@ -19,8 +19,9 @@ UNPAINTED_SLOT_ID = 10
 UNPAINTED_COLOR_KEY = "unpainted"
 MAX_CHICKENS = 10
 
-# Canonical 9-color back-paint palette aligned with POULTRY_TAG_PALETTE (#1..#9)
-# and Android ChickenTagHelper.
+# Canonical back-paint palette aligned with POULTRY_TAG_PALETTE (#1..#9).
+# Restricted to red (#1) and blue (#2) only for consistent chicken ID/color tagging.
+# All other colors are disabled: only red and blue paint marks are recognised.
 DEFAULT_COLOR_SPECS: dict[str, dict[str, Any]] = {
     "red": {
         "slot_id": 1,
@@ -39,72 +40,6 @@ DEFAULT_COLOR_SPECS: dict[str, dict[str, Any]] = {
         "min_s": 90,
         "min_v": 50,
         "max_area_frac": 0.85,
-    },
-    "yellow": {
-        "slot_id": 3,
-        "display_name": "Yellow",
-        "hex": "#FFD600",
-        "hue_ranges": [(20, 36)],
-        "min_s": 100,
-        "min_v": 90,
-        "max_area_frac": 0.85,
-    },
-    "green": {
-        "slot_id": 4,
-        "display_name": "Green",
-        "hex": "#00E676",
-        "hue_ranges": [(40, 81)],
-        "min_s": 80,
-        "min_v": 50,
-        "max_area_frac": 0.85,
-    },
-    "orange": {
-        "slot_id": 5,
-        "display_name": "Orange",
-        "hex": "#FF6D00",
-        "hue_ranges": [(9, 19)],
-        "min_s": 115,
-        "min_v": 90,
-        "max_area_frac": 0.55,
-    },
-    "purple": {
-        "slot_id": 6,
-        "display_name": "Purple",
-        "hex": "#AA00FF",
-        "hue_ranges": [(131, 155)],
-        "min_s": 75,
-        "min_v": 50,
-        "max_area_frac": 0.85,
-    },
-    "pink": {
-        "slot_id": 7,
-        "display_name": "Pink",
-        "hex": "#FF4081",
-        "hue_ranges": [(156, 170)],
-        "min_s": 80,
-        "min_v": 80,
-        "max_area_frac": 0.80,
-    },
-    "cyan": {
-        "slot_id": 8,
-        "display_name": "Cyan",
-        "hex": "#00E5FF",
-        "hue_ranges": [(82, 96)],
-        "min_s": 85,
-        "min_v": 70,
-        "max_area_frac": 0.85,
-    },
-    "black": {
-        "slot_id": 9,
-        "display_name": "Black",
-        "hex": "#1E293B",
-        "hue_ranges": [],
-        "min_s": 0,
-        "max_s": 95,
-        "min_v": 0,
-        "max_v": 52,
-        "min_contrast_v": 42.0,
-        "max_area_frac": 0.55,
     },
 }
 

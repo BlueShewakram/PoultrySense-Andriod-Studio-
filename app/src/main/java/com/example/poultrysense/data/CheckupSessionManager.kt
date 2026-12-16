@@ -274,13 +274,22 @@ object CheckupSessionManager {
             .put("day_number", effDay)
             .put("duration_hours", durationHours)
 
-        // Only send baselines from PRIOR calendar days (not earlier sessions of today),
-        // so resuming on the same day doesn't compare today against itself.
-        val prevBaselines = existingBatch
+        // Prefer prior calendar-day baselines; if none exist yet, fall back to any completed
+        // prior session in this batch so the server always receives a learned reference.
+        val prevDayBaselines = existingBatch
             ?.days
             ?.filter { it.dateKey != todayDateKey }
             ?.mapNotNull { it.aggregatedBaseline?.takeIf { b -> b.sampleCount > 0 } }
             .orEmpty()
+        val prevBaselines = if (prevDayBaselines.isNotEmpty()) {
+            prevDayBaselines
+        } else {
+            existingBatch
+                ?.days
+                ?.flatMap { it.sessions }
+                ?.mapNotNull { it.dayBaseline?.takeIf { b -> b.sampleCount > 0 } }
+                .orEmpty()
+        }
         if (prevBaselines.isNotEmpty()) {
             val count = prevBaselines.size.toDouble()
             val avgWalk = prevBaselines.sumOf { it.walkPct } / count
@@ -414,7 +423,13 @@ object CheckupSessionManager {
                                         dominantBehavior = baseObj.optString("dominant_behavior", "stand"),
                                         dayVerdict = baseObj.optString("day_verdict", effDayVerdict.ifBlank { "Healthy" }),
                                         verdictReason = baseObj.optString("verdict_reason", ""),
-                                        sampleCount = baseObj.optInt("sample_count", 0)
+                                        sampleCount = baseObj.optInt("sample_count", 0),
+                                        eatingPct = baseObj.optDouble("eating_pct", 0.0),
+                                        drinkingPct = baseObj.optDouble("drinking_pct", 0.0),
+                                        feedingDurationSec = baseObj.optDouble("feeding_duration_sec", 0.0),
+                                        drinkingDurationSec = baseObj.optDouble("drinking_duration_sec", 0.0),
+                                        feedingEvents = baseObj.optInt("feeding_events", 0),
+                                        drinkingEvents = baseObj.optInt("drinking_events", 0)
                                     )
                                 }
 
@@ -431,7 +446,19 @@ object CheckupSessionManager {
                                                     anomalyScore = item.optInt("anomaly_score", 0),
                                                     anomalyTier = item.optString("anomaly_tier", "Normal"),
                                                     behavior = item.optString("behavior", ""),
-                                                    geminiSummary = item.optString("gemini_summary", "")
+                                                    geminiSummary = item.optString("gemini_summary", ""),
+                                                    geminiVerified = item.optBoolean("gemini_verified", false),
+                                                    identityId = item.optString("identity_id", ""),
+                                                    assignedColorName = item.optString("assigned_color_name", ""),
+                                                    assignedColorHex = item.optString("assigned_color_hex", ""),
+                                                    visualSummary = item.optString("visual_summary", ""),
+                                                    baselineStatus = item.optString("baseline_status", ""),
+                                                    eatingPct = item.optDouble("eating_pct", 0.0),
+                                                    drinkingPct = item.optDouble("drinking_pct", 0.0),
+                                                    feedingDurationSec = item.optDouble("feeding_duration_sec", 0.0),
+                                                    drinkingDurationSec = item.optDouble("drinking_duration_sec", 0.0),
+                                                    feedingEvents = item.optInt("feeding_events", 0),
+                                                    drinkingEvents = item.optInt("drinking_events", 0)
                                                 )
                                             )
                                         }

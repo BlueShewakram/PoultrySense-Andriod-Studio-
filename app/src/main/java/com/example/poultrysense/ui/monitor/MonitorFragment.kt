@@ -35,7 +35,6 @@ import com.example.poultrysense.data.models.DetectionItem
 import com.example.poultrysense.data.models.DetectionOverlayResponse
 import com.example.poultrysense.data.models.TierLabels
 import com.example.poultrysense.databinding.DialogConfirmActionBinding
-import com.example.poultrysense.databinding.DialogPaintColorReidBinding
 import com.example.poultrysense.databinding.DialogScanMonitoringSetupBinding
 import com.example.poultrysense.databinding.FragmentMonitorBinding
 import com.google.firebase.database.DataSnapshot
@@ -61,11 +60,11 @@ import com.example.poultrysense.data.AiServerScanner
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
-import com.example.poultrysense.data.ChickenTagHelper
 import com.example.poultrysense.data.models.AlertSeverity
 import com.example.poultrysense.data.models.ChickenSessionDetail
 import com.example.poultrysense.data.models.FarmAlert
 import com.example.poultrysense.data.FarmZoneManager
+import com.example.poultrysense.data.RoiZoneManager
 import com.example.poultrysense.ui.home.BarnZoneSelectionBottomSheet
 import com.example.poultrysense.ui.MainActivity
 import okhttp3.OkHttpClient
@@ -94,6 +93,7 @@ class MonitorFragment : Fragment() {
     private var hasShownMascotOnEntry = false
     private var hasShownOfflineMascotAlert = false
     private var isStreamReceivingFrames = false
+    private var syncedZonesOnConnect = false
     private var userRequestedRemoteStream = false
     private var clientDisplayFps = 0.0
     private val notifiedMascotAlerts = mutableSetOf<String>()
@@ -135,11 +135,6 @@ class MonitorFragment : Fragment() {
         setupOfflineRetry()
         setupCuteMascotAlert()
         setupCheckupSessionControls()
-        binding.btnConfigureColorReid.setOnClickListener {
-            val ctx = context ?: return@setOnClickListener
-            it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-            showPaintColorReIdSheet(ctx)
-        }
         setupZonePlacementControls()
 
         binding.layoutConnectionBadge.setOnClickListener {
@@ -685,69 +680,73 @@ class MonitorFragment : Fragment() {
                     streamClient.newCall(request).execute().use { response ->
                         val bodyStream = response.body?.byteStream()
                         if (response.isSuccessful && bodyStream != null) {
-                            val input = java.io.BufferedInputStream(bodyStream, 16384)
-                            val frameBuf = java.io.ByteArrayOutputStream(32768)
+                            val input = java.io.BufferedInputStream(bodyStream, 32768)
+                            val chunk = ByteArray(16384)
+                            val frameBuf = java.io.ByteArrayOutputStream(65536)
                             var prev = -1
                             var inFrame = false
 
                             while (isActive) {
-                                val curr = input.read()
-                                if (curr == -1) break
-                                if (!inFrame) {
-                                    if (prev == 0xFF && curr == 0xD8) {
-                                        frameBuf.reset()
-                                        frameBuf.write(0xFF)
-                                        frameBuf.write(0xD8)
-                                        inFrame = true
-                                    }
-                                } else {
-                                    if (frameBuf.size() > 2_000_000) {
-                                        frameBuf.reset()
-                                        inFrame = false
-                                        prev = curr
-                                        continue
-                                    }
-                                    frameBuf.write(curr)
-                                    if (prev == 0xFF && curr == 0xD9) {
-                                        inFrame = false
-                                        val bytes = frameBuf.toByteArray()
-                                        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions)
-                                        if (bitmap != null) {
-                                            withContext(Dispatchers.Main) {
-                                                if (_binding != null) {
-                                                    val wasLive = isStreamReceivingFrames
-                                                    isStreamReceivingFrames = true
-                                                    consecutiveErrors = 0
-                                                    binding.ivMonitorStream.visibility = View.VISIBLE
-                                                    binding.ivMonitorStream.setImageBitmap(bitmap)
-                                                    binding.layoutMonitorOffline.visibility = View.GONE
-                                                    if (!wasLive) {
-                                                        setActiveCameraLabel(true)
-                                                        updateActiveZoneCard()
-                                                        updateSessionUI()
-                                                    }
-                                                    binding.mascotPopupScanner.hideWhenSignalReceived()
-                                                    if (binding.cardCuteMascotAlert.visibility == View.VISIBLE &&
-                                                        binding.tvMascotTitle.text.contains("Offline", ignoreCase = true)
-                                                    ) {
-                                                        hideCuteMascotAlert()
-                                                    }
+                                val readCount = input.read(chunk)
+                                if (readCount == -1) break
+                                for (i in 0 until readCount) {
+                                    val curr = chunk[i].toInt() and 0xFF
+                                    if (!inFrame) {
+                                        if (prev == 0xFF && curr == 0xD8) {
+                                            frameBuf.reset()
+                                            frameBuf.write(0xFF)
+                                            frameBuf.write(0xD8)
+                                            inFrame = true
+                                        }
+                                    } else {
+                                        if (frameBuf.size() > 2_000_000) {
+                                            frameBuf.reset()
+                                            inFrame = false
+                                            prev = curr
+                                            continue
+                                        }
+                                        frameBuf.write(curr)
+                                        if (prev == 0xFF && curr == 0xD9) {
+                                            inFrame = false
+                                            val bytes = frameBuf.toByteArray()
+                                            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions)
+                                            if (bitmap != null) {
+                                                withContext(Dispatchers.Main) {
+                                                    if (_binding != null) {
+                                                        val wasLive = isStreamReceivingFrames
+                                                        isStreamReceivingFrames = true
+                                                        consecutiveErrors = 0
+                                                        binding.ivMonitorStream.visibility = View.VISIBLE
+                                                        binding.ivMonitorStream.setImageBitmap(bitmap)
+                                                        binding.layoutMonitorOffline.visibility = View.GONE
+                                                        if (!wasLive) {
+                                                            setActiveCameraLabel(true)
+                                                            updateActiveZoneCard()
+                                                            updateSessionUI()
+                                                        }
+                                                        binding.mascotPopupScanner.hideWhenSignalReceived()
+                                                        if (binding.cardCuteMascotAlert.visibility == View.VISIBLE &&
+                                                            binding.tvMascotTitle.text.contains("Offline", ignoreCase = true)
+                                                        ) {
+                                                            hideCuteMascotAlert()
+                                                        }
 
-                                                    clientRenderedFrames++
-                                                    val now = SystemClock.uptimeMillis()
-                                                    if (now - lastFpsCalcTime >= 1000L) {
-                                                        clientDisplayFps = (clientRenderedFrames * 1000.0) / (now - lastFpsCalcTime)
-                                                        clientRenderedFrames = 0
-                                                        lastFpsCalcTime = now
-                                                        val displayFps = maxOf(clientDisplayFps, latestAiStatus?.fps ?: 0.0)
-                                                        binding.tvHudFps.text = String.format("%.1f FPS", displayFps)
+                                                        clientRenderedFrames++
+                                                        val now = SystemClock.uptimeMillis()
+                                                        if (now - lastFpsCalcTime >= 1000L) {
+                                                            clientDisplayFps = (clientRenderedFrames * 1000.0) / (now - lastFpsCalcTime)
+                                                            clientRenderedFrames = 0
+                                                            lastFpsCalcTime = now
+                                                            val displayFps = maxOf(clientDisplayFps, latestAiStatus?.fps ?: 0.0)
+                                                            binding.tvHudFps.text = String.format("%.1f FPS", displayFps)
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
                                     }
+                                    prev = curr
                                 }
-                                prev = curr
                             }
                         } else {
                             consecutiveErrors++
@@ -800,7 +799,9 @@ class MonitorFragment : Fragment() {
                             binding.zoneOverlay.cancelEdit()
                             binding.zoneOverlay.clearZones()
                             binding.btnSetZones.text = "Set Zones"
-                            val req = AiServerClient.newRequest(ctx, "/api/zones") { delete() }
+                            val cleared = RoiZoneManager.clearZones(ctx)
+                            val clearBody = """{"cleared_at":${cleared.clearedAt}}""".toRequestBody("application/json".toMediaTypeOrNull())
+                            val req = AiServerClient.newRequest(ctx, "/api/zones") { delete(clearBody) }
                             httpClient.newCall(req).enqueue(object : okhttp3.Callback {
                                 override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {}
                                 override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
@@ -820,18 +821,35 @@ class MonitorFragment : Fragment() {
 
     private fun saveZone(zone: ZoneOverlayView.Zone) {
         val ctx = context ?: return
+        val savedSnapshot = RoiZoneManager.saveZone(ctx, zone.name, zone.x, zone.y, zone.radius)
         // Stay in edit mode so the zone can be moved/resized repeatedly.
         binding.btnSetZones.text = "${zone.name.replaceFirstChar { it.uppercase() }} ✓ - adjust or tap to finish"
-        val body = """{"zone":"${zone.name}","x":${zone.x},"y":${zone.y},"radius":${zone.radius}}""".toRequestBody(null)
+        postZoneToServer(ctx, zone, savedSnapshot.updatedAt, showToast = true)
+    }
+
+    private fun postZoneToServer(
+        ctx: Context,
+        zone: ZoneOverlayView.Zone,
+        updatedAt: Long,
+        showToast: Boolean
+    ) {
+        val body = """{"zone":"${zone.name}","x":${zone.x},"y":${zone.y},"radius":${zone.radius},"updated_at":$updatedAt}"""
+            .toRequestBody("application/json".toMediaTypeOrNull())
         val req = AiServerClient.newRequest(ctx, "/api/zones") { post(body) }
         httpClient.newCall(req).enqueue(object : okhttp3.Callback {
             override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                if (!showToast) return
                 activity?.runOnUiThread {
-                    android.widget.Toast.makeText(ctx, "Failed to save ${zone.name} zone", android.widget.Toast.LENGTH_SHORT).show()
+                    android.widget.Toast.makeText(
+                        ctx,
+                        "${zone.name.replaceFirstChar { it.uppercase() }} saved to Firebase (AI server offline)",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
                 }
             }
             override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
                 response.close()
+                if (!showToast) return
                 activity?.runOnUiThread {
                     android.widget.Toast.makeText(ctx, "${zone.name.replaceFirstChar { it.uppercase() }} zone saved!", android.widget.Toast.LENGTH_SHORT).show()
                 }
@@ -839,30 +857,49 @@ class MonitorFragment : Fragment() {
         })
     }
 
-    /** Fetches the feeder/waterer zones stored on the AI server so they show up immediately. */
+    /** Restores persisted feeder/waterer zones immediately from local cache, Firebase, and AI server. */
     private fun loadZones() {
         val ctx = context ?: return
+        val localInit = RoiZoneManager.getLocalSnapshot(ctx)
+        if (_binding != null && localInit.hasAnyZone()) {
+            binding.zoneOverlay.setZones(localInit.feeder, localInit.waterer)
+        }
+
+        RoiZoneManager.fetchFromFirebase(ctx) { fbSnap ->
+            activity?.runOnUiThread {
+                if (_binding != null && (fbSnap.hasAnyZone() || fbSnap.clearedAt >= fbSnap.updatedAt)) {
+                    binding.zoneOverlay.setZones(fbSnap.feeder, fbSnap.waterer)
+                }
+            }
+            syncZonesWithAiServer(ctx)
+        }
+    }
+
+    private fun syncZonesWithAiServer(ctx: Context) {
         val req = AiServerClient.newRequest(ctx, "/api/zones") { get() }
         httpClient.newCall(req).enqueue(object : okhttp3.Callback {
             override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {}
             override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
-                val body = response.use { if (it.isSuccessful) it.body?.string() else null }
-                if (body == null) return
+                val body = response.use { if (it.isSuccessful) it.body?.string() else null } ?: return
                 try {
-                    val zonesObj = org.json.JSONObject(body).optJSONObject("zones") ?: return
-                    fun parse(name: String): ZoneOverlayView.Zone? {
-                        val z = zonesObj.optJSONObject(name) ?: return null
-                        return ZoneOverlayView.Zone(
-                            name,
-                            z.optDouble("x", 0.5).toFloat(),
-                            z.optDouble("y", 0.5).toFloat(),
-                            z.optDouble("radius", 0.1).toFloat()
-                        )
-                    }
-                    val feeder = parse("feeder")
-                    val waterer = parse("waterer")
-                    activity?.runOnUiThread {
-                        if (_binding != null) binding.zoneOverlay.setZones(feeder, waterer)
+                    val serverSnap = RoiZoneManager.fromJson(org.json.JSONObject(body))
+                    val localSnap = RoiZoneManager.getLocalSnapshot(ctx)
+                    if (serverSnap.updatedAt > localSnap.updatedAt || (!localSnap.hasAnyZone() && localSnap.clearedAt == 0L && serverSnap.hasAnyZone())) {
+                        RoiZoneManager.saveLocalSnapshot(ctx, serverSnap)
+                        RoiZoneManager.pushToFirebase(serverSnap)
+                        activity?.runOnUiThread {
+                            if (_binding != null) binding.zoneOverlay.setZones(serverSnap.feeder, serverSnap.waterer)
+                        }
+                    } else if (localSnap.clearedAt > serverSnap.updatedAt && !localSnap.hasAnyZone() && serverSnap.hasAnyZone()) {
+                        val clearBody = """{"cleared_at":${localSnap.clearedAt}}""".toRequestBody("application/json".toMediaTypeOrNull())
+                        val delReq = AiServerClient.newRequest(ctx, "/api/zones") { delete(clearBody) }
+                        httpClient.newCall(delReq).enqueue(object : okhttp3.Callback {
+                            override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {}
+                            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) { response.close() }
+                        })
+                    } else if (localSnap.hasAnyZone() && (!serverSnap.hasAnyZone() || localSnap.updatedAt > serverSnap.updatedAt)) {
+                        localSnap.feeder?.let { postZoneToServer(ctx, it, localSnap.updatedAt, showToast = false) }
+                        localSnap.waterer?.let { postZoneToServer(ctx, it, localSnap.updatedAt, showToast = false) }
                     }
                 } catch (_: Exception) {
                 }
@@ -892,6 +929,12 @@ class MonitorFragment : Fragment() {
 
 
                                     val currentCtx = context ?: return@withContext
+                                    if (isConnected && !syncedZonesOnConnect) {
+                                        syncedZonesOnConnect = true
+                                        syncZonesWithAiServer(currentCtx)
+                                    } else if (!isConnected) {
+                                        syncedZonesOnConnect = false
+                                    }
                                     val activeZoneHasCamera =
                                         FarmZoneManager.getActiveZone(currentCtx).hasCamera
                                     updateStatusBadge(
@@ -964,15 +1007,17 @@ class MonitorFragment : Fragment() {
                                         updateSubjectRow(2, detections[1], binding.tvSubject2Title, binding.tvSubject2Sub, binding.tvSubject2Status, binding.tvSubject2Num)
                                     }
 
-                                    // Forward active chicken alerts to MainActivity.
+                                    // Forward active chicken alerts to MainActivity only when backed by an established baseline.
                                     status.alerts?.forEach { alertItem ->
                                         val cId = alertItem.chickenId ?: 0
+                                        val matchingDet = detections.firstOrNull { (it.trackId ?: 0) == cId }
+                                        val baselineEstablished = matchingDet?.baselineStatus.equals("established", ignoreCase = true)
                                         val isNormal = alertItem.status.equals("Healthy", ignoreCase = true) ||
                                             alertItem.status?.startsWith("Normal", ignoreCase = true) == true ||
                                             alertItem.status?.startsWith("Low", ignoreCase = true) == true ||
                                             alertItem.anomalyTier.equals("Normal", ignoreCase = true) ||
                                             alertItem.severity.equals("Low", ignoreCase = true)
-                                        if (cId > 0 && !isNormal) {
+                                        if (cId > 0 && !isNormal && baselineEstablished) {
                                             val isCrit = alertItem.severity.equals("critical", ignoreCase = true) ||
                                                 alertItem.anomalyTier.equals("High Concern", ignoreCase = true) ||
                                                 (alertItem.anomalyScore ?: 0) >= 80
@@ -1129,6 +1174,15 @@ class MonitorFragment : Fragment() {
         binding.tvStatusBadge.text = label
     }
 
+    private fun parseHexColorOrDefault(hex: String?, fallback: Int): Int {
+        if (hex.isNullOrBlank()) return fallback
+        return try {
+            Color.parseColor(hex.trim())
+        } catch (_: Exception) {
+            fallback
+        }
+    }
+
     private fun updateSubjectRow(
         index: Int,
         detection: DetectionItem,
@@ -1139,57 +1193,89 @@ class MonitorFragment : Fragment() {
     ) {
         val ctx = context ?: return
         val trackId = detection.trackId ?: index
-        val tagInfo = ChickenTagHelper.getTagByColorName(detection.paintColor)
-            ?: ChickenTagHelper.getTagInfo(trackId)
+        val isUncertain = detection.identityUncertain == true
         val conf = ((detection.confidence ?: 0.0) * 100).toInt()
         val detail = detection.healthDetail?.takeIf { it.isNotEmpty() } ?: "Normal Locomotion"
         val tier = detection.anomalyTier ?: "Normal"
         val gemini = detection.geminiSummary?.takeIf { it.isNotEmpty() }
         val geminiVerified = detection.geminiVerified ?: false
+        val visualSummary = detection.visualSummary?.takeIf { it.isNotBlank() }
+        val baselineDays = detection.baselineDaysCollected ?: 0
+        val baselineRequired = (detection.baselineRequiredDays ?: 1).coerceAtLeast(1)
+        val baselineStatus = detection.baselineStatus
+        val baselineChip = when {
+            baselineStatus == "established" -> "Baseline Ready (${baselineDays}d)"
+            baselineDays > 0 -> "Baseline $baselineDays/${baselineRequired}"
+            else -> null
+        }
 
         val verdictSource = if (geminiVerified) "✓ Gemini" else "Local"
-        val paintSuffix = when {
-            detection.reidSource == "color_paint" && !detection.paintColor.isNullOrBlank() ->
-                "${tagInfo.colorName} Paint"
-            trackId == ChickenTagHelper.UNPAINTED_SLOT || detection.paintColor.equals("unpainted", ignoreCase = true) ->
-                "Unpainted"
-            else -> "${tagInfo.colorName} Tag"
+        if (isUncertain) {
+            tvTitle.text = "Confirming ID..."
+            tvNum.text = "?"
+            val numDrawable = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#F59E0B"))
+            }
+            tvNum.background = numDrawable
+            tvNum.setTextColor(Color.WHITE)
+        } else {
+            val idParts = listOfNotNull(baselineChip).joinToString(" • ")
+            val metaText = if (idParts.isNotEmpty()) "$idParts • " else ""
+            tvTitle.text = "Chicken #$trackId ($metaText$verdictSource • ${TierLabels.forTier(tier)})"
+            tvNum.text = "#$trackId"
+            val badgeColor = ContextCompat.getColor(ctx, R.color.primary)
+            val numDrawable = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(badgeColor)
+            }
+            tvNum.background = numDrawable
+            tvNum.setTextColor(ContextCompat.getColor(ctx, R.color.white))
         }
-        tvTitle.text = "Chicken #$trackId [$paintSuffix] ($verdictSource • ${TierLabels.forTier(tier)})"
-        tvNum.text = "#$trackId"
-
-        // Neutral identity badge; no physical color tag coding.
-        val numDrawable = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(ContextCompat.getColor(ctx, R.color.primary))
-        }
-        tvNum.background = numDrawable
-        tvNum.setTextColor(ContextCompat.getColor(ctx, R.color.white))
 
         val behaviorLower = detection.behavior?.lowercase(Locale.getDefault()).orEmpty()
         val isWalking = behaviorLower == "walk" || ((detection.motion ?: 0.0) >= 2.0 && (detection.stationarySec ?: 0.0) < 3.0)
         val isPecking = behaviorLower == "peck"
-        val isResting = behaviorLower in listOf("rest", "resting", "sleep", "sleeping")
-        val isActivelyMoving = isWalking || isPecking || (detection.motion ?: 0.0) >= 1.5
+        val isEating = behaviorLower == "eating"
+        val isDrinking = behaviorLower == "drinking"
+        val isResting = behaviorLower in listOf("rest", "resting", "sleep", "sleeping", "sit", "sitting", "recumbent")
+        val isActivelyMoving = isWalking || isPecking || isEating || isDrinking || (detection.motion ?: 0.0) >= 1.5
         val hasGeminiAlert = geminiVerified && tier.equals("High Concern", ignoreCase = true)
+        val hasBaselineAnomaly = detection.baselineAnomaly == true
 
-        if (gemini != null) {
+        if (isUncertain) {
+            tvSub.text = "Confirming Chicken ID..."
+        } else if ((hasBaselineAnomaly || (detection.baselineTrusted == true && !tier.equals("Normal", ignoreCase = true))) && !detection.baselineSummary.isNullOrBlank()) {
+            tvSub.text = detection.baselineSummary
+        } else if (gemini != null) {
             tvSub.text = "$gemini"
         } else {
             val behaviorDisplay = when {
+                isEating -> "Eating (Feeder)"
+                isDrinking -> "Drinking (Waterer)"
                 isResting -> "Resting / Sleep"
                 isWalking -> "Walking"
                 isPecking -> "Feeding / Pecking"
                 else -> "Standing (Alert)"
             }
-            tvSub.text = "ByteTrack Conf $conf% • $behaviorDisplay • $detail"
+            tvSub.text = "Conf $conf% • $behaviorDisplay • $detail"
         }
 
         when {
+            isUncertain -> {
+                tvStatus.setBackgroundResource(R.drawable.bg_warning_badge)
+                tvStatus.setTextColor(ContextCompat.getColor(ctx, R.color.warning))
+                tvStatus.text = "CONFIRMING"
+            }
             hasGeminiAlert -> {
                 tvStatus.setBackgroundResource(R.drawable.bg_critical_badge)
                 tvStatus.setTextColor(ContextCompat.getColor(ctx, R.color.critical))
                 tvStatus.text = TierLabels.ALERT.uppercase(Locale.getDefault())
+            }
+            hasBaselineAnomaly -> {
+                tvStatus.setBackgroundResource(R.drawable.bg_warning_badge)
+                tvStatus.setTextColor(ContextCompat.getColor(ctx, R.color.warning))
+                tvStatus.text = "INSPECT"
             }
             geminiVerified && tier.equals("Suspicious", ignoreCase = true) -> {
                 tvStatus.setBackgroundResource(R.drawable.bg_warning_badge)
@@ -1210,7 +1296,15 @@ class MonitorFragment : Fragment() {
                 tvStatus.setBackgroundResource(R.drawable.bg_healthy_badge)
                 tvStatus.setTextColor(ContextCompat.getColor(ctx, R.color.primary))
                 tvStatus.text = when {
+                    baselineStatus != "established" -> when {
+                        isEating -> "✓ EATING"
+                        isDrinking -> "✓ DRINKING"
+                        isResting -> "✓ RESTING"
+                        else -> "COLLECTING"
+                    }
                     geminiVerified -> "✓ HEALTHY"
+                    isEating -> "✓ EATING"
+                    isDrinking -> "✓ DRINKING"
                     isResting -> "✓ RESTING"
                     isWalking -> "✓ WALKING"
                     else -> TierLabels.NORMAL.uppercase(Locale.getDefault())
@@ -1496,9 +1590,8 @@ class MonitorFragment : Fragment() {
                 else -> 0
             }
             sheet.tvDurationHint.text = when (selectedHours) {
-                1 -> "1 hour — quick check (4–7 hours is best for a full daily baseline)."
-                2, 3 -> "$selectedHours hours — short session (4–7 hours is recommended)."
-                in 4..7 -> "$selectedHours hours — recommended for an accurate daily baseline."
+                1 -> "1 hour — learns baseline quickly and detects behavior/movement changes once saved."
+                in 2..7 -> "$selectedHours hours — builds and compares per-chicken baselines for anomaly detection."
                 else -> "Please choose a duration between 1 and 7 hours."
             }
             refreshBatchModeUI()
@@ -1669,7 +1762,13 @@ class MonitorFragment : Fragment() {
                 anomalyScore = d.anomalyScore ?: 0,
                 anomalyTier = d.anomalyTier ?: "Normal",
                 behavior = d.behavior.orEmpty(),
-                geminiSummary = d.geminiSummary.orEmpty()
+                geminiSummary = d.geminiSummary.orEmpty(),
+                geminiVerified = d.geminiVerified == true,
+                identityId = d.identityId.orEmpty(),
+                assignedColorName = d.assignedColorName.orEmpty(),
+                assignedColorHex = d.assignedColorHex.orEmpty(),
+                visualSummary = d.visualSummary.orEmpty(),
+                baselineStatus = d.baselineStatus.orEmpty()
             )
         }
 
@@ -1688,7 +1787,10 @@ class MonitorFragment : Fragment() {
                 if (!isAdded || safeActivity.isFinishing || safeActivity.isDestroyed) return@runOnUiThread
                 val baseline = session.dayBaseline
                 val baselineText = if (baseline != null && baseline.sampleCount > 0) {
-                    "Walk ${baseline.walkPct}% • Peck ${baseline.peckPct}% • Rest ${baseline.restPct}% • Stand ${baseline.standPct}%"
+                    val feedDur = MonitoringCalendar.formatDurationCompact(baseline.feedingDurationSec)
+                    val drinkDur = MonitoringCalendar.formatDurationCompact(baseline.drinkingDurationSec)
+                    "Walk ${baseline.walkPct}% • Peck ${baseline.peckPct}% • Rest ${baseline.restPct}% • Stand ${baseline.standPct}%" +
+                        "\nFeeder: Eating ${baseline.eatingPct}% (${baseline.feedingEvents}x, $feedDur) • Waterer: Drinking ${baseline.drinkingPct}% (${baseline.drinkingEvents}x, $drinkDur)"
                 } else {
                     "Health Index: ${session.healthIndex}"
                 }
@@ -1977,146 +2079,6 @@ class MonitorFragment : Fragment() {
         anim.duration = 480
         anim.interpolator = AccelerateDecelerateInterpolator()
         anim.start()
-    }
-
-    private fun showPaintColorReIdSheet(ctx: Context) {
-        val dialog = BottomSheetDialog(ctx)
-        val sheet = DialogPaintColorReidBinding.inflate(LayoutInflater.from(ctx))
-        dialog.setContentView(sheet.root)
-
-        val paintTags = ChickenTagHelper.getPaintPalette()
-        val selectedColors = paintTags.map { it.colorName.lowercase(Locale.US) }.toMutableSet()
-        val checkboxes = mutableMapOf<String, com.google.android.material.materialswitch.MaterialSwitch>()
-        val density = ctx.resources.displayMetrics.density
-
-        fun populateChoices() {
-            sheet.layoutColorChoices.removeAllViews()
-            checkboxes.clear()
-            for (tag in paintTags) {
-                val colorKey = tag.colorName.lowercase(Locale.US)
-                val row = android.widget.LinearLayout(ctx).apply {
-                    layoutParams = android.widget.LinearLayout.LayoutParams(
-                        android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
-                        android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { topMargin = (6 * density).toInt() }
-                    orientation = android.widget.LinearLayout.HORIZONTAL
-                    gravity = android.view.Gravity.CENTER_VERTICAL
-                    setBackgroundResource(R.drawable.bg_kpi_stat_card)
-                    val pad = (10 * density).toInt()
-                    setPadding(pad, pad, pad, pad)
-                }
-
-                val badge = android.widget.TextView(ctx).apply {
-                    val size = (28 * density).toInt()
-                    layoutParams = android.widget.LinearLayout.LayoutParams(size, size)
-                    text = "#${tag.tagNumber}"
-                    textSize = 11f
-                    gravity = android.view.Gravity.CENTER
-                    setTextColor(Color.parseColor(tag.textColorHex))
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.OVAL
-                        setColor(Color.parseColor(tag.colorHex))
-                    }
-                }
-
-                val label = android.widget.TextView(ctx).apply {
-                    layoutParams = android.widget.LinearLayout.LayoutParams(
-                        0,
-                        android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
-                        1f
-                    ).apply { marginStart = (10 * density).toInt() }
-                    text = "Chicken #${tag.tagNumber} • ${tag.colorName} Paint"
-                    textSize = 13f
-                    setTextColor(Color.parseColor("#0F172A"))
-                }
-
-                val toggle = com.google.android.material.materialswitch.MaterialSwitch(ctx).apply {
-                    isChecked = colorKey in selectedColors
-                    setOnCheckedChangeListener { _, checked ->
-                        if (checked) selectedColors.add(colorKey) else selectedColors.remove(colorKey)
-                    }
-                }
-
-                row.addView(badge)
-                row.addView(label)
-                row.addView(toggle)
-                sheet.layoutColorChoices.addView(row)
-                checkboxes[colorKey] = toggle
-            }
-        }
-
-        populateChoices()
-
-        viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
-            var statusMsg = "AI Hub offline — connect to sync live color config."
-            try {
-                val req = AiServerClient.newRequest(ctx, "/api/reid/colors")
-                httpClient.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val body = resp.body?.string().orEmpty()
-                        val json = org.json.JSONObject(body)
-                        val arr = json.optJSONArray("enabled_colors")
-                        if (arr != null) {
-                            selectedColors.clear()
-                            for (i in 0 until arr.length()) {
-                                selectedColors.add(arr.optString(i).lowercase(Locale.US))
-                            }
-                        }
-                        statusMsg = "${selectedColors.size} paint color(s) active • #10 reserved for unpainted bird."
-                    }
-                }
-            } catch (_: Exception) {
-            }
-            withContext(Dispatchers.Main) {
-                if (dialog.isShowing) {
-                    sheet.tvColorReidStatus.text = statusMsg
-                    for ((key, sw) in checkboxes) {
-                        sw.isChecked = key in selectedColors
-                    }
-                }
-            }
-        }
-
-        sheet.btnCancelColorReid.setOnClickListener { dialog.dismiss() }
-        sheet.btnSaveColorReid.setOnClickListener {
-            val payload = org.json.JSONObject()
-                .put("enabled_colors", org.json.JSONArray(selectedColors.toList()))
-                .toString()
-            sheet.btnSaveColorReid.isEnabled = false
-            viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
-                var ok = false
-                try {
-                    val req = AiServerClient.newRequest(ctx, "/api/reid/colors") {
-                        post(payload.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
-                    }
-                    httpClient.newCall(req).execute().use { resp ->
-                        ok = resp.isSuccessful
-                    }
-                } catch (_: Exception) {
-                }
-                withContext(Dispatchers.Main) {
-                    if (dialog.isShowing) {
-                        sheet.btnSaveColorReid.isEnabled = true
-                        if (ok) {
-                            Toast.makeText(
-                                ctx,
-                                "Saved ${selectedColors.size} active paint color(s) on AI Hub",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                            dialog.dismiss()
-                        } else {
-                            Toast.makeText(
-                                ctx,
-                                "Could not reach AI Hub. Make sure server is online.",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    }
-                }
-            }
-        }
-
-        dialog.show()
     }
 
     override fun onDestroyView() {
