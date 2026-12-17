@@ -539,12 +539,19 @@ class IdentityRegistry:
                 # or ambiguous between registered chickens, flag as UNCERTAIN instead of
                 # inventing a duplicate ID or assigning the wrong chicken.
                 in_ambiguous_band = bool(ranked) and (best_dist <= self.novelty_threshold)
+                # When capacity exists, an ambiguous track still gets auto-registered as a
+                # new chicken after enough consecutive hits. Without this, two same-breed
+                # unpainted chickens (e.g. #1 and #2) can never both be confirmed: the
+                # second bird stays "confirming ID" forever because it is always within
+                # the ambiguous band of the first. Requiring double the hits for ambiguous
+                # cases gives the classifier extra frames to disambiguate before creating
+                # the new identity.
                 can_register_new = (
                     allow_auto_register
-                    and not in_ambiguous_band
                     and len(self._data["identities"]) < max_identities
                     and qual >= min_register_quality
                     and hits >= min_register_hits
+                    and (not in_ambiguous_band or hits >= min_register_hits * 2)
                 )
 
                 if can_register_new:

@@ -324,6 +324,14 @@ ALLOW_LIVE_SHORT_TERM_ALERTS = (
     os.environ.get("POULTRYSENSE_LIVE_SHORT_TERM_ALERTS", "0").strip().lower()
     in {"1", "true", "yes"}
 )
+# Optional slot scope for live anomaly tiers, e.g. "2" = Chicken #2 (blue) only.
+# Slots listed here get live short-term evaluation even when it is globally off;
+# every other chicken keeps baseline-only evaluation.
+ANOMALY_SLOTS = {
+    int(part)
+    for part in os.environ.get("POULTRYSENSE_ANOMALY_SLOTS", "").replace(";", ",").split(",")
+    if part.strip().isdigit()
+}
 
 # High-risk visual sickness can escalate before the normal 20 s calibration
 # window, but never on a single frame. A bird whose health classifier reports
@@ -1886,6 +1894,11 @@ track_last_hist_time = {}   # display_id -> timestamp of last non-coasting posit
 
 track_first_seen = {}              # display_id -> first appearance timestamp
 track_stationary_duration = {}     # display_id -> continuous seconds stationary (motion < 1.6)
+track_locomotion_duration = {}     # display_id -> continuous seconds of active locomotion
+# display_id -> {"stationary", "first_seen", "saved_at"}: immobility record kept
+# across track loss so a re-acquired chicken resumes its clock instead of
+# restarting at 0 (an injured bird can drop out of the tracker for a while).
+_immobility_carryover = {}
 track_display_ids = {}
 track_missed_counts = {}
 track_classifications = {}
@@ -1919,6 +1932,21 @@ COAST_MAX_FRAMES = int(os.environ.get("POULTRYSENSE_COAST_MAX_FRAMES", "14"))
 # Coasting stops extrapolating after this many frames and holds position, so a
 # stale velocity cannot fling the box across the frame.
 COAST_EXTRAPOLATE_FRAMES = max(4, int(round(0.4 * DETECTION_MAX_RATE_HZ)))
+# A full stationary reset needs this many seconds of CONTINUOUS locomotion, so a
+# single misclassified frame cannot erase a long immobility record (an injured
+# chicken lying in one spot for hours must still trip the 20-minute check).
+LOCOMOTION_RESET_SEC = float(os.environ.get("POULTRYSENSE_LOCOMOTION_RESET_SEC", "5.0"))
+# How long a lost track's immobility record is kept for when the chicken is
+# re-acquired (same slot). Longer than the 8 s inactive-track window so a short
+# occlusion or missed detection never restarts the 20-minute immobility check.
+IMMOBILITY_CARRYOVER_SEC = float(os.environ.get("POULTRYSENSE_IMMOBILITY_CARRYOVER_SEC", "300.0"))
+# Optional slot restriction for the carryover, e.g. "2" keeps it for Chicken #2
+# (blue) only. Empty = every chicken. Useful when one bird is the test subject.
+IMMOBILITY_CARRYOVER_SLOTS = {
+    int(part)
+    for part in os.environ.get("POULTRYSENSE_IMMOBILITY_CARRYOVER_SLOTS", "").replace(";", ",").split(",")
+    if part.strip().isdigit()
+}
 # Minimum box side as a fraction of frame width.
 MIN_BOX_FRACTION = float(os.environ.get("POULTRYSENSE_MIN_BOX_FRACTION", "0.02"))
 MIN_BOX_PX_FLOOR = int(os.environ.get("POULTRYSENSE_MIN_BOX_PX", "12"))
@@ -4308,11 +4336,51 @@ def update_track_velocity(disp_id, cx, cy, curr_time):
     display_id_last_positions[disp_id] = (cx, cy, curr_time)
 
 
+def remember_immobility(disp_id, curr_time=None):
+    """Save a slot's stationary clock before its track is discarded.
+
+    Only stores a non-zero record; a later purge of the same slot must not
+    erase it, so a zero reading is a no-op rather than a delete.
+    """
+    curr_time = time.time() if curr_time is None else float(curr_time)
+    if IMMOBILITY_CARRYOVER_SLOTS and int(disp_id) not in IMMOBILITY_CARRYOVER_SLOTS:
+        return
+    stat = float(track_stationary_duration.get(disp_id, 0.0) or 0.0)
+    if stat <= 0.0:
+        return
+    _immobility_carryover[disp_id] = {
+        "stationary": stat,
+        "first_seen": float(track_first_seen.get(disp_id, curr_time)),
+        "saved_at": curr_time,
+    }
+
+
+def restore_immobility(disp_id, curr_time=None):
+    """Resume a remembered stationary clock after the chicken is re-acquired.
+
+    Returns True when a record was restored, so callers skip their
+    "brand new chicken" initialisation (first_seen = now, stationary = 0).
+    """
+    curr_time = time.time() if curr_time is None else float(curr_time)
+    if IMMOBILITY_CARRYOVER_SLOTS and int(disp_id) not in IMMOBILITY_CARRYOVER_SLOTS:
+        return False
+    saved = _immobility_carryover.get(disp_id)
+    if not saved:
+        return False
+    _immobility_carryover.pop(disp_id, None)
+    if curr_time - float(saved.get("saved_at", 0.0)) > IMMOBILITY_CARRYOVER_SEC:
+        return False
+    track_stationary_duration[disp_id] = float(saved.get("stationary", 0.0))
+    track_first_seen.setdefault(disp_id, float(saved.get("first_seen", curr_time)))
+    return True
+
+
 def purge_display_id_data(disp_id):
     """Completely scrubs all historical tracking, behavioral stats, Gemini verdicts,
     and cooldowns for a specific display ID so a new bird never inherits stale data."""
     track_first_seen.pop(disp_id, None)
     track_stationary_duration.pop(disp_id, None)
+    track_locomotion_duration.pop(disp_id, None)
     track_histories.pop(disp_id, None)
     track_motion_windows.pop(disp_id, None)
     track_last_hist_time.pop(disp_id, None)
@@ -4369,6 +4437,8 @@ def reset_all_tracking_state():
     track_histories.clear()
     track_first_seen.clear()
     track_stationary_duration.clear()
+    track_locomotion_duration.clear()
+    _immobility_carryover.clear()
     track_classifications.clear()
     track_last_positions.clear()
     track_motion_windows.clear()
@@ -4955,7 +5025,7 @@ def assign_display_id(raw_id, cx=None, cy=None, box=None, crop=None, color_match
                     update_track_velocity(target_slot, cx, cy, curr_time)
                 if app_info is not None:
                     update_chicken_appearance_profile(target_slot, app_info)
-                if target_slot not in track_first_seen:
+                if target_slot not in track_first_seen and not restore_immobility(target_slot, curr_time):
                     track_first_seen[target_slot] = curr_time
                     track_stationary_duration[target_slot] = 0.0
                 return target_slot
@@ -5098,8 +5168,9 @@ def assign_display_id(raw_id, cx=None, cy=None, box=None, crop=None, color_match
                 update_track_velocity(cand, cx, cy, curr_time)
             if app_info is not None:
                 update_chicken_appearance_profile(cand, app_info)
-            track_first_seen[cand] = curr_time
-            track_stationary_duration[cand] = 0.0
+            if not restore_immobility(cand, curr_time):
+                track_first_seen[cand] = curr_time
+                track_stationary_duration[cand] = 0.0
             return cand
 
     # Second: Recycle the slot of the chicken that has been absent the longest (highest missed count > 0).
@@ -5133,8 +5204,9 @@ def assign_display_id(raw_id, cx=None, cy=None, box=None, crop=None, color_match
             update_track_velocity(recycled_disp_id, cx, cy, curr_time)
         if app_info is not None:
             update_chicken_appearance_profile(recycled_disp_id, app_info)
-        track_first_seen[recycled_disp_id] = curr_time
-        track_stationary_duration[recycled_disp_id] = 0.0
+        if not restore_immobility(recycled_disp_id, curr_time):
+            track_first_seen[recycled_disp_id] = curr_time
+            track_stationary_duration[recycled_disp_id] = 0.0
         return recycled_disp_id
 
     # All slots (1..max_slots) actively seen in this exact frame; suppress extra phantom detections
@@ -5178,6 +5250,7 @@ def cleanup_stale_ids(active_raw_ids, max_missed=25):
     # Clean up inactive tracks older than 8.0 seconds (persists identity through brief occlusions, blinks, and head-turns so a returning bird reclaims its ID)
     for disp_id in list(inactive_tracks.keys()):
         if curr_time - inactive_tracks[disp_id]["time"] > 8.0:
+            remember_immobility(disp_id, curr_time)
             del inactive_tracks[disp_id]
             purge_display_id_data(disp_id)
 
@@ -7093,7 +7166,7 @@ def camera_loop():
                         track_missed_counts[raw_id] = 0
                         track_last_positions[raw_id] = (cx, cy, curr_time)
                         update_track_velocity(display_id, cx, cy, curr_time)
-                        if display_id not in track_first_seen:
+                        if display_id not in track_first_seen and not restore_immobility(display_id, curr_time):
                             track_first_seen[display_id] = curr_time
                             track_stationary_duration[display_id] = 0.0
                     else:
@@ -7108,7 +7181,7 @@ def camera_loop():
                             track_uncertain_display_ids[raw_id] = display_id
                         track_last_positions[raw_id] = (cx, cy, curr_time)
                         update_track_velocity(display_id, cx, cy, curr_time)
-                        if display_id not in track_first_seen:
+                        if display_id not in track_first_seen and not restore_immobility(display_id, curr_time):
                             track_first_seen[display_id] = curr_time
                             track_stationary_duration[display_id] = 0.0
 
@@ -7383,11 +7456,14 @@ def camera_loop():
             # Record rolling temporal motion history
             track_motion_windows[display_id].append(motion)
 
-            # Track continuous stationary duration (tolerant of minor detector jitter/head turns)
+            # Track continuous stationary duration (tolerant of minor detector jitter/head turns).
+            # Fast motion only decays the clock here; the full reset happens below only
+            # after SUSTAINED locomotion, so one noisy frame cannot erase hours of
+            # immobility evidence for an injured bird.
             if motion < 2.2:
                 track_stationary_duration[display_id] = track_stationary_duration.get(display_id, 0.0) + dt
             elif motion >= 4.5:
-                track_stationary_duration[display_id] = 0.0
+                track_stationary_duration[display_id] = max(0.0, track_stationary_duration.get(display_id, 0.0) - (dt * 1.5))
             else:
                 track_stationary_duration[display_id] = max(0.0, track_stationary_duration.get(display_id, 0.0) - (dt * 0.5))
 
@@ -7480,15 +7556,25 @@ def camera_loop():
             except Exception:
                 pass
 
-            # Locomotion Recovery: if the chicken is actively moving, walking, or foraging,
-            # reset stationary duration to 0.0 immediately and clear any stale stationary alerts.
-            if behavior_label in ("walk", "peck", "Eating", "Drinking") or motion >= 2.2:
+            # Locomotion Recovery: only SUSTAINED locomotion clears the stationary
+            # clock. A single misclassified frame (e.g. one "walk" on a resting or
+            # injured chicken) must not erase a long immobility record that feeds
+            # the 20-minute prolonged-immobility check.
+            is_active_locomotion = (
+                behavior_label in ("walk", "peck", "Eating", "Drinking") or motion >= 4.5
+            )
+            if is_active_locomotion:
+                track_locomotion_duration[display_id] = track_locomotion_duration.get(display_id, 0.0) + dt
+            else:
+                track_locomotion_duration[display_id] = 0.0
+
+            if track_locomotion_duration.get(display_id, 0.0) >= LOCOMOTION_RESET_SEC:
                 track_stationary_duration[display_id] = 0.0
                 stationary_sec = 0.0
                 if display_id in gemini_escalator.verdicts:
                     old_v = gemini_escalator.verdicts[display_id]
                     if old_v.get("tier") in ("Suspicious", "High Concern"):
-                        print(f"[AI Vision] Chicken #{display_id} resumed active locomotion ({behavior_label}) — resetting alert to Normal.")
+                        print(f"[AI Vision] Chicken #{display_id} resumed active locomotion ({behavior_label}) for {LOCOMOTION_RESET_SEC:.0f}s+ — resetting alert to Normal.")
                         gemini_escalator.verdicts.pop(display_id, None)
                         gemini_escalator.active_alerts.pop(display_id, None)
 
@@ -7525,6 +7611,11 @@ def camera_loop():
             anomaly_info = {}
             live_baseline_anomaly = False
             live_baseline_summary = ""
+            # Live anomaly tiers may be scoped to specific chicken slots (the blue
+            # test subject). Other chickens keep baseline-only evaluation.
+            live_alerts_here = ALLOW_LIVE_SHORT_TERM_ALERTS or (
+                bool(ANOMALY_SLOTS) and int(display_id) in ANOMALY_SLOTS
+            )
             if not evaluation_window_open(elapsed_obs, unhealthy_prob, is_sim=is_sim):
                 health_label = "Observing"
                 anomaly_score = 0
@@ -7582,7 +7673,7 @@ def camera_loop():
 
                 live_baseline_anomaly = False
                 live_baseline_summary = ""
-                if not ALLOW_LIVE_SHORT_TERM_ALERTS:
+                if not live_alerts_here:
                     # Never raise Needs Attention or Critical in short live time slices.
                     # Continuously record behavior into the day accumulator and evaluate
                     # health anomalies from completed monitoring days vs learned baselines.
@@ -7973,13 +8064,13 @@ def camera_loop():
                 )
             )
             visual_collapse = bool(
-                ALLOW_LIVE_SHORT_TERM_ALERTS
+                live_alerts_here
                 and (not resting_posture)
                 and unhealthy_prob >= 0.92
                 and stationary_sec >= CRITICAL_IMMOBILE_SEC
                 and motion < 0.25
             )
-            is_critically_immobile = (gemini_acute and ALLOW_LIVE_SHORT_TERM_ALERTS) or visual_collapse
+            is_critically_immobile = (gemini_acute and live_alerts_here) or visual_collapse
             if is_critically_immobile:
                 anomaly_tier = "High Concern"
                 anomaly_score = max(anomaly_score, 95)
@@ -8031,8 +8122,12 @@ def camera_loop():
                 "candidate_label": identity_meta.get("candidate_label") if identity_meta else None,
                 "identity_confidence": float(identity_meta.get("confidence", 0.0)) if identity_meta else 0.0,
                 "identity_reliable": bool(identity_meta.get("reliable", False)) if identity_meta else False,
-                # Paint color runs in the background only for consistent ID tracking;
-                # it is intentionally NOT exposed in the live flock status panel.
+                # Paint color runs in the background for consistent ID tracking;
+                # it is passed to monitoring_service.observe() so the backend can
+                # resolve a chicken's persistent ID by back-paint color (e.g. blue
+                # -> Chicken #2) even when appearance alone is ambiguous.
+                "paint_color": paint_color_name,
+                "paint_confidence": float(paint_color_conf or 0.0),
                 "visual_characteristics": visual_chars,
                 "visual_summary": visual_summary,
                 "reid_source": reid_source,
@@ -8124,7 +8219,8 @@ def camera_loop():
             # Live Alert sync: Only sync anomalies to Firebase when backed by an established
             # multi-day baseline comparison (or when explicit short-term alerts are enabled).
             has_day_baseline_alert = bool(det.get("baseline_trusted") and det.get("baseline_anomaly"))
-            if ALLOW_LIVE_SHORT_TERM_ALERTS and (det.get("anomaly_tier") in ["Suspicious", "High Concern"] or det.get("baseline_anomaly")) and det.get("observed_sec", 0.0) >= OBSERVATION_WINDOW:
+            anomaly_slots_here = bool(ANOMALY_SLOTS) and int(det.get("track_id") or 0) in ANOMALY_SLOTS
+            if (ALLOW_LIVE_SHORT_TERM_ALERTS or anomaly_slots_here) and (det.get("anomaly_tier") in ["Suspicious", "High Concern"] or det.get("baseline_anomaly")) and det.get("observed_sec", 0.0) >= OBSERVATION_WINDOW:
                 should_sync_live_alert = True
             elif has_day_baseline_alert:
                 should_sync_live_alert = True
