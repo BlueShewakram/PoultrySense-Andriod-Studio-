@@ -1257,12 +1257,21 @@ def scan_stop(barn_name=""):
             day_verdict = "No Birds Detected"
             verdict_reason = "No chickens were detected in camera view"
     elif monitoring_service is not None and not ALLOW_LIVE_SHORT_TERM_ALERTS:
-        # No established baseline yet (short test / initial day before first baseline is saved)
+        # Preserve any live alerts that fired during the session; only clear unflagged birds
         alerts = 0
         warnings = 0
         for ch_entry in chickens_copy:
-            ch_entry["anomaly_tier"] = "Normal"
-            ch_entry["anomaly_score"] = 0
+            tier = str(ch_entry.get("anomaly_tier", "Normal"))
+            score = int(ch_entry.get("anomaly_score", 0) or 0)
+            is_live_flagged = (tier not in ("", "Normal", "Healthy", "Watch")) or score >= 40
+            if is_live_flagged:
+                if tier in ("High Concern", "High", "Critical") or score >= 65:
+                    alerts += 1
+                else:
+                    warnings += 1
+            else:
+                ch_entry["anomaly_tier"] = "Normal"
+                ch_entry["anomaly_score"] = 0
             ch_entry["baseline_status"] = ch_entry.get("baseline_status") or "collecting"
         if total > 0:
             day_verdict = "Healthy"
