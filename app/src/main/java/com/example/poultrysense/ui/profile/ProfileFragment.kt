@@ -136,12 +136,15 @@ class ProfileFragment : Fragment() {
     private var sensorStatusListener: ValueEventListener? = null
     private var aiServerPowerListener: ValueEventListener? = null
     private var aiServerIpListener: ValueEventListener? = null
+    // Bound only while the Desktop Power Controls dialog is open; the AI Server
+    // Power toggle now lives inside that dialog.
+    private var desktopPowerDialogBinding: DialogDesktopPowerBinding? = null
 
     private fun setSwitchWithoutTriggeringListener(checked: Boolean, statusText: String) {
-        if (_binding == null) return
+        val dialogBinding = desktopPowerDialogBinding ?: return
         isSyncingPowerSwitch = true
-        binding.switchAiServerPower.isChecked = checked
-        binding.tvAiServerPowerStatus.text = statusText
+        dialogBinding.switchAiServerPower.isChecked = checked
+        dialogBinding.tvAiServerPowerStatus.text = statusText
         isSyncingPowerSwitch = false
     }
 
@@ -665,7 +668,7 @@ class ProfileFragment : Fragment() {
         // While a start is in flight, do not let the Firebase / status listeners
         // flip the switch back off before the PC has had time to launch.
         isServerStartPending = turnOn
-        binding.tvAiServerPowerStatus.text =
+        desktopPowerDialogBinding?.tvAiServerPowerStatus?.text =
             if (turnOn) "Starting AI server on PC..." else "Turning off AI server..."
 
         lifecycleScope.launch(Dispatchers.IO) {
@@ -712,7 +715,7 @@ class ProfileFragment : Fragment() {
             if (turnOn && !directCallSucceeded) {
                 withContext(Dispatchers.Main) {
                     if (_binding != null) {
-                        binding.tvAiServerPowerStatus.text = "Waiting for PC to start AI server..."
+                        desktopPowerDialogBinding?.tvAiServerPowerStatus?.text = "Waiting for PC to start AI server..."
                     }
                 }
                 var firebaseIp: String? = null
@@ -795,33 +798,6 @@ class ProfileFragment : Fragment() {
         // AI Server Settings
         binding.btnAiServerSettings.setOnClickListener {
             showAiServerSettingsDialog()
-        }
-
-        // AI Server Power Toggle (turn detection server on/off)
-        binding.switchAiServerPower.setOnCheckedChangeListener { _, isChecked ->
-            if (isSyncingPowerSwitch) return@setOnCheckedChangeListener
-            val ctx = context ?: return@setOnCheckedChangeListener
-
-            if (!isChecked) {
-                // When turning off, ask for confirmation first
-                MaterialAlertDialogBuilder(ctx)
-                    .setTitle("Turn Off AI Server?")
-                    .setMessage("Are you sure you want to turn off the AI detection server? Real-time chicken monitoring and automated health alerts will be paused.")
-                    .setPositiveButton("Turn Off") { _, _ ->
-                        executeServerPowerToggle(false)
-                    }
-                    .setNegativeButton("Cancel") { dialog, _ ->
-                        setSwitchWithoutTriggeringListener(true, "AI server running")
-                        dialog.dismiss()
-                    }
-                    .setOnCancelListener {
-                        setSwitchWithoutTriggeringListener(true, "AI server running")
-                    }
-                    .show()
-            } else {
-                // Turning ON
-                executeServerPowerToggle(true)
-            }
         }
 
         // System & Profile Settings
@@ -1091,6 +1067,45 @@ class ProfileFragment : Fragment() {
 
         dialogBinding.btnCloseDesktopPowerDialog.setOnClickListener {
             dialog.dismiss()
+        }
+
+        // AI Server Power toggle (moved here from the Profile screen)
+        desktopPowerDialogBinding = dialogBinding
+        dialog.setOnDismissListener { desktopPowerDialogBinding = null }
+
+        isSyncingPowerSwitch = true
+        dialogBinding.switchAiServerPower.isChecked = isAiHubOnline && !isAiServerPaused
+        dialogBinding.tvAiServerPowerStatus.text = when {
+            !isAiHubOnline -> "AI server offline"
+            isAiServerPaused -> "AI server paused"
+            else -> "AI server running"
+        }
+        isSyncingPowerSwitch = false
+
+        dialogBinding.switchAiServerPower.setOnCheckedChangeListener { _, isChecked ->
+            if (isSyncingPowerSwitch) return@setOnCheckedChangeListener
+            val toggleCtx = context ?: return@setOnCheckedChangeListener
+
+            if (!isChecked) {
+                // When turning off, ask for confirmation first
+                MaterialAlertDialogBuilder(toggleCtx)
+                    .setTitle("Turn Off AI Server?")
+                    .setMessage("Are you sure you want to turn off the AI detection server? Real-time chicken monitoring and automated health alerts will be paused.")
+                    .setPositiveButton("Turn Off") { _, _ ->
+                        executeServerPowerToggle(false)
+                    }
+                    .setNegativeButton("Cancel") { confirm, _ ->
+                        setSwitchWithoutTriggeringListener(!isAiServerPaused, if (isAiServerPaused) "AI server paused" else "AI server running")
+                        confirm.dismiss()
+                    }
+                    .setOnCancelListener {
+                        setSwitchWithoutTriggeringListener(!isAiServerPaused, if (isAiServerPaused) "AI server paused" else "AI server running")
+                    }
+                    .show()
+            } else {
+                // Turning ON
+                executeServerPowerToggle(true)
+            }
         }
 
         dialog.show()
@@ -1455,6 +1470,7 @@ class ProfileFragment : Fragment() {
             FirebaseConfig.database().getReference("system_control").child("ai_server_ip").removeEventListener(it)
         }
         aiServerIpListener = null
+        desktopPowerDialogBinding = null
         super.onDestroyView()
         _binding = null
     }

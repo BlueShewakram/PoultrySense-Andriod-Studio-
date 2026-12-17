@@ -857,6 +857,7 @@
                             android:textAllCaps="false"
                             android:textColor="#1D4ED8"
                             android:textSize="11.5sp"
+                            android:visibility="invisible"
                             app:cornerRadius="12dp"
                             app:strokeColor="#93C5FD"
                             app:strokeWidth="1dp" />

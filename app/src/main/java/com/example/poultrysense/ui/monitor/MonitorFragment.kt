@@ -965,23 +965,6 @@ class MonitorFragment : Fragment() {
                                         }
                                     } else if (isStreamReceivingFrames && isConnected) {
                                         updateSessionUI()
-
-                                        // Responsive slide-in alert banner for Gemini verified diagnoses
-                                        for (det in (status.detections ?: emptyList())) {
-                                            val isGemini = det.geminiVerified == true || det.geminiSummary?.contains("Gemini:", ignoreCase = true) == true
-                                            val tier = det.anomalyTier ?: "Normal"
-                                            val summary = det.geminiSummary
-                                            if (isGemini && (tier.equals("High Concern", ignoreCase = true) || tier.equals("Suspicious", ignoreCase = true)) && !summary.isNullOrBlank()) {
-                                                val key = "mascot_${det.trackId}_${summary.hashCode()}"
-                                                if (!notifiedMascotAlerts.contains(key)) {
-                                                    notifiedMascotAlerts.add(key)
-                                                    showCuteMascotAlert(
-                                                        title = "Chicken #${det.trackId} Flagged",
-                                                        message = summary
-                                                    )
-                                                }
-                                            }
-                                        }
                                     }
 
                                     binding.tvHudFps.text = String.format("%.1f FPS", displayFps)

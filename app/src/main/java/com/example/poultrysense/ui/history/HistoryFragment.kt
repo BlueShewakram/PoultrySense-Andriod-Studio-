@@ -127,17 +127,6 @@ class HistoryFragment : Fragment() {
 
         setupFilterChips()
 
-        binding.btnSeedTestBatch.setOnClickListener {
-            val ctx = context ?: return@setOnClickListener
-            CheckupSessionManager.seedTestBatch(ctx)
-            loadSessions()
-            android.widget.Toast.makeText(
-                ctx,
-                "Added Test Flock Batch (Day 1). Tap 'Continue Day 2' to test!",
-                android.widget.Toast.LENGTH_LONG
-            ).show()
-        }
-
         binding.btnClearHistory.setOnClickListener {
             val ctx = context ?: return@setOnClickListener
             if (allSessions.isEmpty()) {
