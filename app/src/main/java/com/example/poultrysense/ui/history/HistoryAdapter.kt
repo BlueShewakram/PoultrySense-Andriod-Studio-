@@ -287,19 +287,28 @@ class HistoryAdapter(
 
         val summary = batch.combinedSummary
         val totalRecordedLabel = MonitoringCalendar.formatDuration(summary.totalRecordedSec)
-        val avgText = summary.avgBaseline?.takeIf { it.sampleCount > 0 }?.let { b ->
-            val feedDur = MonitoringCalendar.formatDurationCompact(b.feedingDurationSec)
-            val drinkDur = MonitoringCalendar.formatDurationCompact(b.drinkingDurationSec)
-            "\nOverall Avg: Walk ${b.walkPct}% • Peck ${b.peckPct}% • Rest ${b.restPct}% • Stand ${b.standPct}%" +
-                "\nEating ${b.eatingPct}% (${b.feedingEvents}x, $feedDur) • Drinking ${b.drinkingPct}% (${b.drinkingEvents}x, $drinkDur)"
-        } ?: ""
+
+        // Build clean per-bird breakdown across all days in this batch
+        val birdLines = batch.days
+            .flatMap { it.uniqueChickenDetails }
+            .groupBy { it.chickenId }
+            .toSortedMap()
+            .map { (id, details) ->
+                val worst = details.maxByOrNull { it.anomalyScore } ?: details.first()
+                val tier = worst.anomalyTier?.takeIf { it.isNotBlank() } ?: "Normal"
+                val isFlagged = (!tier.equals("Normal", ignoreCase = true) &&
+                    !tier.equals("Healthy", ignoreCase = true)) || worst.anomalyScore >= 40
+                val statusLabel = if (isFlagged) "$tier (${worst.behavior})" else "Normal"
+                "• Chicken #$id: $statusLabel"
+            }
+            .joinToString("\n")
+
+        val birdSection = if (birdLines.isNotBlank()) "\n$birdLines" else ""
 
         holder.binding.tvBatchConclusionTitle.text = summary.title
         holder.binding.tvBatchConclusionBody.text =
-            "${summary.perDayTimeline}\n" +
-                "Total Monitoring: $totalRecordedLabel • ${summary.totalSessions} session(s) • " +
-                "${summary.totalFlockObserved} bird(s) (${summary.flaggedBirdCount} flagged)$avgText\n" +
-                summary.conclusionLine
+            "Total: $totalRecordedLabel (${summary.totalSessions} scans) • ${summary.totalFlockObserved} birds" +
+                "$birdSection\n${summary.conclusionLine}"
 
         val verdictLower = summary.overallVerdict.lowercase(Locale.getDefault())
         when {
