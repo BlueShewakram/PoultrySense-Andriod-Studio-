@@ -23,7 +23,13 @@ data class ChickenSessionDetail(
     val feedingDurationSec: Double = 0.0,
     val drinkingDurationSec: Double = 0.0,
     val feedingEvents: Int = 0,
-    val drinkingEvents: Int = 0
+    val drinkingEvents: Int = 0,
+    // Per-chicken behavior baseline (from the AI server's rolling stats).
+    val walkPct: Double = 0.0,
+    val peckPct: Double = 0.0,
+    val restPct: Double = 0.0,
+    val standPct: Double = 0.0,
+    val avgMotion: Double = 0.0
 )
 
 /**

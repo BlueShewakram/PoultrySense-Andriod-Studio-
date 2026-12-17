@@ -943,6 +943,11 @@ def scan_record(det):
                 "drinking_duration_sec": 0.0,
                 "feeding_events": 0,
                 "drinking_events": 0,
+                "walk_pct": 0.0,
+                "peck_pct": 0.0,
+                "rest_pct": 0.0,
+                "stand_pct": 0.0,
+                "avg_motion": 0.0,
                 "_in_feeder": False,
                 "_in_waterer": False,
                 "_normal_sec": 0.0,
@@ -960,6 +965,9 @@ def scan_record(det):
                 existing["visual_summary"] = det.get("visual_summary") or ""
             if det.get("baseline_status"):
                 existing["baseline_status"] = det.get("baseline_status") or ""
+            for _metric in ("walk_pct", "peck_pct", "rest_pct", "stand_pct", "avg_motion"):
+                if det.get(_metric) is not None:
+                    existing[_metric] = det.get(_metric)
             # If Gemini has rendered an authoritative verdict, override prior heuristic scores
             if gemini_verified:
                 existing["anomaly_tier"] = tier
@@ -8129,6 +8137,14 @@ def camera_loop():
                 "group_size": group_size,
                 "nearest_neighbor_dist": nearest_neighbor_dist,
                 "motion": round(motion, 1),
+                # Per-chicken baseline (this bird's own rolling behavior, 2 Hz
+                # samples over 3 min). Stored in History so each chicken's
+                # baseline can be shown separately instead of only the average.
+                "walk_pct": round(float(stats.get("walk_pct", 0.0) or 0.0), 1),
+                "peck_pct": round(float(stats.get("feed_pct", 0.0) or 0.0), 1),
+                "rest_pct": round(float(stats.get("rest_lying_pct", stats.get("rest_pct", 0.0)) or 0.0), 1),
+                "stand_pct": round(float(stats.get("stand_pct", 0.0) or 0.0), 1),
+                "avg_motion": round(float(stats.get("avg_motion", 0.0) or 0.0), 2),
                 "observed_sec": round(elapsed_obs, 1),
                 "stationary_sec": round(stationary_sec, 1),
                 "bbox": [x1, y1, x2, y2],

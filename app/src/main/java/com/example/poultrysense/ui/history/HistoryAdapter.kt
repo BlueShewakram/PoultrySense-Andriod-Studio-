@@ -15,8 +15,10 @@ import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.RecyclerView
 import com.example.poultrysense.R
 import com.example.poultrysense.data.CheckupSessionManager
+import com.example.poultrysense.data.MonitoringAggregator
 import com.example.poultrysense.data.MonitoringCalendar
 import com.example.poultrysense.data.ServerPreferences
+import com.example.poultrysense.data.models.ChickenSessionDetail
 import com.example.poultrysense.data.models.MonitoringDayGroup
 import com.example.poultrysense.data.models.ScanSession
 import com.example.poultrysense.databinding.ItemHistoryBinding
@@ -115,22 +117,13 @@ class HistoryAdapter(
                 progressDayTarget.progress = recordedMins.coerceIn(0, targetMins)
 
                 val birdSummary = "${day.totalFlockObserved} birds (${day.healthyCount} normal, ${day.flaggedCount} flagged) • Health ${day.healthIndex}"
-                val dayZoneLine = day.aggregatedBaseline?.takeIf { it.sampleCount > 0 }?.let { b ->
-                    val feedDur = MonitoringCalendar.formatDurationCompact(b.feedingDurationSec)
-                    val drinkDur = MonitoringCalendar.formatDurationCompact(b.drinkingDurationSec)
-                    "\nEating ${b.eatingPct}% (${b.feedingEvents}x, $feedDur) • Drinking ${b.drinkingPct}% (${b.drinkingEvents}x, $drinkDur)"
-                } ?: ""
-                tvDayBaseline.text = "$birdSummary$dayZoneLine"
-
                 val flagged = day.uniqueChickenDetails
-                    .filter { detail ->
-                        val tier = detail.anomalyTier.orEmpty()
-                        (tier.isNotBlank() &&
-                            !tier.equals("Normal", ignoreCase = true) &&
-                            !tier.equals("Healthy", ignoreCase = true)) ||
-                            detail.anomalyScore >= 40
-                    }
+                    .filter { MonitoringAggregator.isFlaggedDetail(it) }
                     .sortedByDescending { it.anomalyScore }
+
+                // No combined/flock average: every chicken gets its own baseline
+                // line so a healthy bird and an alerted one are never blended.
+                tvDayBaseline.text = "$birdSummary${chickenBaselineLines(day.uniqueChickenDetails)}"
 
                 if (flagged.isEmpty()) {
                     tvDayFlagged.visibility = View.GONE
@@ -235,21 +228,31 @@ class HistoryAdapter(
         val targetLabel = MonitoringCalendar.formatTargetDuration(session.effectiveTargetMinutes)
         tvSessionDuration.text = "Recorded: $recordedLabel • Target: $targetLabel"
 
-        val b = session.dayBaseline
         val birdsPart = "${session.totalFlock} birds (${session.healthyCount} normal, ${session.illCount} flagged) • Health ${session.healthIndex}"
-        tvSessionDetails.text = if (b != null && b.sampleCount > 0) {
-            val feedDur = MonitoringCalendar.formatDurationCompact(b.feedingDurationSec)
-            val drinkDur = MonitoringCalendar.formatDurationCompact(b.drinkingDurationSec)
-            "$birdsPart\nWalk ${b.walkPct}% • Peck ${b.peckPct}% • Rest ${b.restPct}% • Stand ${b.standPct}%" +
-                "\nEating ${b.eatingPct}% (${b.feedingEvents}x, $feedDur) • Drinking ${b.drinkingPct}% (${b.drinkingEvents}x, $drinkDur)"
-        } else {
-            birdsPart
-        }
+        val sessionDetails = session.safeChickenDetails
+        // No combined/flock average: list each chicken's own baseline separately.
+        tvSessionDetails.text = birdsPart + chickenBaselineLines(sessionDetails)
 
         // Hidden: View Recorded Video is intentionally disabled per user request.
         tvSessionVideoLink.visibility = View.GONE
         tvSessionVideoLink.setOnClickListener(null)
     }
+
+    /** One baseline line per chicken, used whenever statuses differ in a group. */
+    private fun chickenBaselineLines(details: List<ChickenSessionDetail>): String =
+        details
+            .filter { it.chickenId > 0 }
+            .sortedBy { it.chickenId }
+            .joinToString("") { d ->
+                val tier = d.anomalyTier?.takeIf { it.isNotBlank() } ?: "Normal"
+                val feedDur = MonitoringCalendar.formatDurationCompact(d.feedingDurationSec)
+                val drinkDur = MonitoringCalendar.formatDurationCompact(d.drinkingDurationSec)
+                val behavior = if (d.walkPct + d.peckPct + d.restPct + d.standPct > 0.0) {
+                    "Walk ${d.walkPct}% • Peck ${d.peckPct}% • Rest ${d.restPct}% • Stand ${d.standPct}% • "
+                } else ""
+                "\nChicken #${d.chickenId} ($tier): $behavior" +
+                    "Eating ${d.eatingPct}% (${d.feedingEvents}x, $feedDur) • Drinking ${d.drinkingPct}% (${d.drinkingEvents}x, $drinkDur)"
+            }
 
     private fun applyVerdictBadge(
         ctx: android.content.Context,

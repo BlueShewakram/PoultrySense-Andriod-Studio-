@@ -458,7 +458,12 @@ object CheckupSessionManager {
                                                     feedingDurationSec = item.optDouble("feeding_duration_sec", 0.0),
                                                     drinkingDurationSec = item.optDouble("drinking_duration_sec", 0.0),
                                                     feedingEvents = item.optInt("feeding_events", 0),
-                                                    drinkingEvents = item.optInt("drinking_events", 0)
+                                                    drinkingEvents = item.optInt("drinking_events", 0),
+                                                    walkPct = item.optDouble("walk_pct", 0.0),
+                                                    peckPct = item.optDouble("peck_pct", 0.0),
+                                                    restPct = item.optDouble("rest_pct", 0.0),
+                                                    standPct = item.optDouble("stand_pct", 0.0),
+                                                    avgMotion = item.optDouble("avg_motion", 0.0)
                                                 )
                                             )
                                         }
