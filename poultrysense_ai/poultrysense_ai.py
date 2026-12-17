@@ -3106,7 +3106,9 @@ class ThreadedCamera:
         self._running = False
         self._thread = None
         self._cap_lock = threading.Lock()
+        self._switch_lock = threading.Lock()
         self._switching = False
+        self._last_backend_attr = None
         self._last_frame_time = 0.0
         self._stats = {"frames": 0, "read_failures": 0, "reconnects": 0}
         self.was_rewound = False
@@ -3469,62 +3471,92 @@ class ThreadedCamera:
         with self._cap_lock:
             return self.cap is not None and self.cap.isOpened()
 
+    def _open_with_retry(self, index, timeout_sec=0.6):
+        """Open ``index`` fast: try immediately, only retry briefly on failure.
+
+        The camera driver usually frees the old handle at once, so the old
+        fixed 0.4 s sleep is gone. The backend that last worked is probed
+        first, which skips slow failed probes (e.g. MSMF on a busy device).
+        """
+        deadline = time.monotonic() + max(0.0, float(timeout_sec))
+        backends = list(CAMERA_BACKEND_PREFERENCE)
+        if self._last_backend_attr:
+            backends.sort(key=lambda item: 0 if item[1] == self._last_backend_attr else 1)
+        while True:
+            for backend_name, attr in backends:
+                api = getattr(cv2, attr, None)
+                if api is None:
+                    continue
+                cap = cv2.VideoCapture(index, api)
+                if not cap.isOpened():
+                    cap.release()
+                    continue
+                mode = configure_capture(
+                    cap, self.width, self.height, self.fps, self.want_mjpg,
+                    flush_frames=0,
+                )
+                self.cap = cap
+                self.backend_name = backend_name
+                self.mode = mode
+                self._last_backend_attr = attr
+                self._log_opened(index, backend_name, mode)
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.08)
+
     def switch_camera(self, target_index):
-        """Switch camera device index dynamically without restarting the server."""
+        """Switch camera device index dynamically without restarting the server.
+
+        Always leaves a working camera behind: if the target cannot be opened,
+        the previous camera is reopened instead of leaving the stream dead.
+        """
         try:
             target_index = int(target_index)
         except (ValueError, TypeError):
             target_index = 0
 
-        self._switching = True
-        try:
-            with self._cap_lock:
-                if self.index == target_index and self.cap is not None and self.cap.isOpened():
-                    print(f"[INFO] Camera already active at index {target_index}")
-                    return True
+        with self._switch_lock:
+            self._switching = True
+            started = time.monotonic()
+            try:
+                with self._cap_lock:
+                    current_open = self.cap is not None and self.cap.isOpened()
+                    if self.index == target_index and current_open:
+                        print(f"[INFO] Camera already active at index {target_index}")
+                        return True
 
-                print(f"[INFO] Switching active camera from index {self.index} to index {target_index}...")
-                old = self.cap
-                self.cap = None
-                if old is not None:
-                    try:
-                        old.release()
-                    except Exception as e:
-                        print(f"[WARN] Error releasing previous camera: {e}")
+                    old_index = self.index
+                    old = self.cap
+                    self.cap = None
+                    if old is not None:
+                        try:
+                            old.release()
+                        except Exception as e:
+                            print(f"[WARN] Error releasing previous camera: {e}")
 
-                time.sleep(0.4)  # Allow Windows camera driver to release device handle
-                self.index = target_index
-                self._preferred_index = target_index
+                    print(f"[INFO] Switching active camera from index {old_index} to index {target_index}...")
+                    if self._open_with_retry(target_index):
+                        self.index = target_index
+                        self._preferred_index = target_index
+                        self._stats["reconnects"] = 0
+                        self._stats["read_failures"] = 0
+                        elapsed_ms = (time.monotonic() - started) * 1000.0
+                        print(f"[INFO] Successfully switched to camera {target_index} ({self.backend_name}) in {elapsed_ms:.0f} ms")
+                        return True
 
-                opened = False
-                for backend_name, attr in CAMERA_BACKEND_PREFERENCE:
-                    api = getattr(cv2, attr, None)
-                    if api is None:
-                        continue
-                    cap = cv2.VideoCapture(target_index, api)
-                    if not cap.isOpened():
-                        cap.release()
-                        continue
-                    mode = configure_capture(
-                        cap, self.width, self.height, self.fps, self.want_mjpg,
-                        flush_frames=0,
-                    )
-                    self.cap = cap
-                    self.backend_name = backend_name
-                    self.mode = mode
-                    self._log_opened(target_index, backend_name, mode)
-                    opened = True
-                    break
-
-                if opened:
-                    self._stats["reconnects"] = 0
-                    self._stats["read_failures"] = 0
-                    print(f"[INFO] Successfully switched to camera {target_index} ({self.backend_name})")
-                else:
-                    print(f"[ERROR] Failed to switch to camera {target_index}!")
-                return opened
-        finally:
-            self._switching = False
+                    # Target unavailable: bring the previous camera back so the
+                    # stream keeps working instead of dying on a bad index.
+                    print(f"[WARN] Camera {target_index} unavailable; reopening camera {old_index}...")
+                    if self._open_with_retry(old_index):
+                        self.index = old_index
+                        self._preferred_index = old_index
+                        print(f"[INFO] Restored camera {old_index} ({self.backend_name})")
+                    else:
+                        print(f"[ERROR] Failed to switch to camera {target_index} and could not restore camera {old_index}!")
+                    return False
+            finally:
+                self._switching = False
 
     def release(self):
         self._running = False
@@ -5986,7 +6018,7 @@ def select_camera():
     if active_cam is None:
         return jsonify({"success": False, "error": "Camera engine not active"}), 503
 
-    if getattr(active_cam, "index", None) == target_idx:
+    if getattr(active_cam, "index", None) == target_idx and active_cam.isOpened():
         return jsonify({
             "success": True,
             "active_camera_index": target_idx,
@@ -8280,9 +8312,15 @@ def camera_loop():
                 }
                 sync_live_alert_debounced(cid, live_alert_payload)
 
-        # Dynamic Health Index
+        # Dynamic Health Index (derived from the FINAL per-bird entries: baseline
+        # and Gemini overrides can raise a tier after the in-loop counters ran)
         if flock_count > 0:
-            health_index = max(10, int(100 - (unhealthy_count * 25) - (warning_count * 10) - (isolated_count * 5)))
+            unhealthy_count = sum(1 for d in detection_list if d.get("anomaly_tier") == "High Concern")
+            warning_count = sum(1 for d in detection_list if d.get("anomaly_tier") == "Suspicious")
+            observing_count = sum(1 for d in detection_list if d.get("anomaly_tier") == "Monitor")
+            isolated_count = sum(1 for d in detection_list if d.get("isolated"))
+            healthy_count = max(0, flock_count - unhealthy_count - warning_count - observing_count)
+            health_index = max(10, int(100 - (unhealthy_count * 25) - (warning_count * 10) - (observing_count * 5) - (isolated_count * 5)))
             consecutive_empty_frames = 0
         else:
             health_index = 100

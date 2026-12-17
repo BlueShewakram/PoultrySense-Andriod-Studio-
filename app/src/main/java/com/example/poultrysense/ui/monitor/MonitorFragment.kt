@@ -103,6 +103,10 @@ class MonitorFragment : Fragment() {
     }
     private var currentFeedMode: VideoFeedMode = VideoFeedMode.STREAMING
     private var chickenBobAnimator: ObjectAnimator? = null
+    // Skip redundant camera switches / stream restarts when the active zone
+    // or its camera did not actually change.
+    private var lastSyncedZoneId: String? = null
+    private var lastSyncedCameraIndex: Int = -1
 
     private val zoneListener: (BarnZone) -> Unit = { zone ->
         activity?.runOnUiThread {
@@ -192,8 +196,14 @@ class MonitorFragment : Fragment() {
     }
 
     private fun syncStreamToActiveZone(zone: BarnZone) {
-        if (zone.hasCamera && zone.cameraChannelId > 0) {
-            val cameraIndex = zone.cameraChannelId - 1 // Camera 1 -> 0, Camera 2 -> 1, Camera 3 -> 2
+        val cameraIndex = if (zone.hasCamera && zone.cameraChannelId > 0) zone.cameraChannelId - 1 else -1
+        if (zone.id == lastSyncedZoneId && cameraIndex == lastSyncedCameraIndex) {
+            return  // Nothing changed: do not restart the stream or re-switch the camera.
+        }
+        lastSyncedZoneId = zone.id
+        lastSyncedCameraIndex = cameraIndex
+        if (cameraIndex >= 0) {
+            // Camera 1 -> 0, Camera 2 -> 1, Camera 3 -> 2
             switchAiServerCamera(cameraIndex)
             startCameraStream()
         } else {
@@ -2088,6 +2098,8 @@ class MonitorFragment : Fragment() {
         stopSessionTicker()
         stopSensorListener()
         stopCameraStream()
+        lastSyncedZoneId = null
+        lastSyncedCameraIndex = -1
         _binding = null
     }
 }
