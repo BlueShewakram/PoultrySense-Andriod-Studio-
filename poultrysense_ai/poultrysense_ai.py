@@ -7383,13 +7383,13 @@ def camera_loop():
             # Record rolling temporal motion history
             track_motion_windows[display_id].append(motion)
 
-            # Track continuous stationary duration (tolerant of minor detector jitter)
-            if motion < 1.8:
+            # Track continuous stationary duration (tolerant of minor detector jitter/head turns)
+            if motion < 2.2:
                 track_stationary_duration[display_id] = track_stationary_duration.get(display_id, 0.0) + dt
-            elif motion >= 3.2:
+            elif motion >= 4.5:
                 track_stationary_duration[display_id] = 0.0
             else:
-                track_stationary_duration[display_id] = max(0.0, track_stationary_duration.get(display_id, 0.0) - (dt * 1.5))
+                track_stationary_duration[display_id] = max(0.0, track_stationary_duration.get(display_id, 0.0) - (dt * 0.5))
 
             first_seen = track_first_seen.get(display_id, curr_time)
             elapsed_obs = curr_time - first_seen
@@ -7787,7 +7787,7 @@ def camera_loop():
                     is_prolonged_immobility = (
                         stationary_sec >= daytime_threshold
                         and elapsed_obs >= obs_threshold
-                        and primary_evidence
+                        and (primary_evidence or stationary_sec >= 1200.0)
                     )
                     is_sustained_anomaly = (
                         (anomaly_tier in ("Suspicious", "High Concern") or anomaly_score >= 65)
