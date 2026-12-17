@@ -319,6 +319,10 @@ GEMINI_MIN_QUERY_GAP_SEC = float(os.environ.get("GEMINI_MIN_QUERY_GAP_SEC", "6.0
 DAYTIME_RECUMBENT_THRESHOLD_SEC = float(os.environ.get("DAYTIME_RECUMBENT_THRESHOLD_SEC", os.environ.get("STATIONARY_DURATION_THRESHOLD_SEC", "30.0")))
 GEMINI_TRIGGER_STATIONARY_SEC = float(os.environ.get("POULTRYSENSE_STATIONARY_TRIGGER_SEC", "20.0"))
 OBSERVATION_WINDOW = float(os.environ.get("POULTRYSENSE_OBSERVATION_WINDOW", "20.0"))
+# A scanned chicken must stay Normal this long before its cumulative scan tally
+# is downgraded, so the History entry matches the live monitor panel instead of
+# permanently keeping a one-off flag.
+SCAN_NORMAL_CLEAR_SEC = float(os.environ.get("POULTRYSENSE_SCAN_NORMAL_CLEAR_SEC", "10.0"))
 # Health anomalies require multi-day individual baselines instead of live seconds/minutes alerts.
 ALLOW_LIVE_SHORT_TERM_ALERTS = (
     os.environ.get("POULTRYSENSE_LIVE_SHORT_TERM_ALERTS", "0").strip().lower()
@@ -941,6 +945,7 @@ def scan_record(det):
                 "drinking_events": 0,
                 "_in_feeder": False,
                 "_in_waterer": False,
+                "_normal_sec": 0.0,
                 "_last_zone_ts": now_zone_ts,
             }
             _scan_state["chickens"][track_id] = existing
@@ -968,6 +973,21 @@ def scan_record(det):
                 existing["gemini_summary"] = curr_summary
             if curr_behavior:
                 existing["behavior"] = curr_behavior
+
+            # Keep the History tally in step with the live monitor panel: once the
+            # bird has been Normal (and not critically immobile) for
+            # SCAN_NORMAL_CLEAR_SEC, drop the earlier flag instead of keeping it
+            # for the whole scan.
+            if tier == "Normal" and not det.get("critical_immobility"):
+                existing["_normal_sec"] = float(existing.get("_normal_sec", 0.0) or 0.0) + dt_zone
+                if existing["_normal_sec"] >= SCAN_NORMAL_CLEAR_SEC:
+                    existing["anomaly_tier"] = "Normal"
+                    existing["anomaly_score"] = 0
+                    existing["gemini_summary"] = ""
+                    _scan_state["warning_ids"].discard(track_id)
+                    _scan_state["alert_ids"].discard(track_id)
+            else:
+                existing["_normal_sec"] = 0.0
 
         existing["sample_count"] = int(existing.get("sample_count", 0)) + 1
         if curr_behavior in ("eating", "eat", "feed", "feeding"):
