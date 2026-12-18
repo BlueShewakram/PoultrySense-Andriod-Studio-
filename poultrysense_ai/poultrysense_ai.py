@@ -1164,6 +1164,68 @@ def scan_stop(barn_name=""):
 
     baseline_updates = (monitoring_result.get("baseline_updates") or {}) if isinstance(monitoring_result, dict) else {}
 
+    # Enrich the saved per-session chicken entries with the monitoring day's own
+    # per-identity baseline. Without this, History records 0% walk/peck/stand/rest
+    # even though the monitoring engine measured them for every chicken.
+    if monitoring_service is not None and isinstance(monitoring_result, dict):
+        day_identities = ((monitoring_result.get("day") or {}).get("identities") or {})
+        for ch_entry in chickens_copy:
+            rec = day_identities.get(ch_entry.get("identity_id") or "")
+            if not isinstance(rec, dict):
+                continue
+            bp = rec.get("behavior_pct") or {}
+            if isinstance(bp, dict) and bp:
+                ch_entry["walk_pct"] = round(float(bp.get("walk", 0.0) or 0.0), 1)
+                ch_entry["peck_pct"] = round(float(bp.get("peck", 0.0) or 0.0), 1)
+                ch_entry["rest_pct"] = round(float(bp.get("rest", 0.0) or 0.0), 1)
+                ch_entry["stand_pct"] = round(float(bp.get("stand", 0.0) or 0.0), 1)
+            if rec.get("avg_motion") is not None:
+                ch_entry["avg_motion"] = round(float(rec.get("avg_motion") or 0.0), 2)
+            if rec.get("eating_pct") is not None:
+                ch_entry["eating_pct"] = round(float(rec.get("eating_pct") or 0.0), 1)
+            if rec.get("drinking_pct") is not None:
+                ch_entry["drinking_pct"] = round(float(rec.get("drinking_pct") or 0.0), 1)
+
+    # Fold the alert states seen during this scan into the saved chicken entries:
+    # a session must not report Normal for a bird that was actually alerted
+    # (e.g. critical immobility) while it ran. The worst state of the session wins.
+    alert_state_weight = {"Healthy": 0, "Monitor": 1, "Needs Attention": 2, "Critical Alert": 3}
+    alert_tier_map = {
+        "Critical Alert": ("High Concern", 85),
+        "Needs Attention": ("Suspicious", 68),
+        "Monitor": ("Monitor", 40),
+    }
+    tier_rank = {"Normal": 0, "Monitor": 1, "Suspicious": 2, "High Concern": 3}
+    worst_alert = {}
+    worst_alert_reason = {}
+    if isinstance(monitoring_result, dict):
+        for iid, events in (monitoring_result.get("alert_transitions") or {}).items():
+            for ev in events:
+                st = ev.get("state") or ev.get("to") or "Healthy"
+                if alert_state_weight.get(st, 0) >= alert_state_weight.get(worst_alert.get(iid, "Healthy"), 0):
+                    worst_alert[iid] = st
+                    if ev.get("reason"):
+                        worst_alert_reason[iid] = ev.get("reason")
+        for iid, rec in ((monitoring_result.get("day") or {}).get("identities") or {}).items():
+            st = rec.get("final_state") or "Healthy"
+            if alert_state_weight.get(st, 0) > alert_state_weight.get(worst_alert.get(iid, "Healthy"), 0):
+                worst_alert[iid] = st
+
+    def apply_alert_states(entries):
+        """Raise recorded tiers to the alert severity seen during the scan."""
+        for entry in entries:
+            iid = entry.get("identity_id") or ""
+            alert_tier, alert_score = alert_tier_map.get(worst_alert.get(iid, ""), (None, 0))
+            if alert_tier and tier_rank.get(alert_tier, 0) > tier_rank.get(entry.get("anomaly_tier", "Normal"), 0):
+                entry["anomaly_tier"] = alert_tier
+                entry["anomaly_score"] = alert_score
+                if worst_alert_reason.get(iid) and not (entry.get("gemini_summary") or "").strip():
+                    entry["gemini_summary"] = f"Monitoring alert: {worst_alert_reason[iid]}"
+        return (
+            sum(1 for e in entries if e.get("anomaly_tier") == "High Concern"),
+            sum(1 for e in entries if e.get("anomaly_tier") == "Suspicious"),
+        )
+
     if baseline_updates and not ALLOW_LIVE_SHORT_TERM_ALERTS:
         # Authoritative multi-day baseline verdict per monitored chicken
         base_alerts = 0
@@ -1224,6 +1286,15 @@ def scan_stop(barn_name=""):
                 ch_entry["baseline_status"] = upd_meta.get("baseline_status", ch_entry.get("baseline_status") or "collecting")
                 if cmp_res.get("explanation"):
                     ch_entry["gemini_summary"] = cmp_res["explanation"]
+
+        # A bird that was alerted during the scan must not be saved as Normal:
+        # the recorded tier follows the alert, and the counts follow the tiers
+        # so the session header and the History list agree.
+        alert_entries, warning_entries = apply_alert_states(chickens_copy)
+        base_alerts = max(base_alerts, alert_entries)
+        base_warnings = max(base_warnings, warning_entries)
+        alerts = base_alerts
+        warnings = base_warnings
 
         if base_critical > 0:
             day_verdict = "Critical Alert"
